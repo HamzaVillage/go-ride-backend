@@ -89,7 +89,8 @@ function fixture({ fare = 500, initialBalance = 1000, payment = 'Cash', riderBal
         '../services/platformFee': require('../services/platformFee'),
         '../services/rideCompletionSettlement': require('../services/rideCompletionSettlement'),
         '../services/rideChatService': { deleteRideChat, closeChatRoom() { assert.equal(state.messages.length, 0); } },
-        crypto: require('node:crypto'), '../services/redisCache': {}, '../services/rideSearch': {}, '../services/driverDispatch': {},
+        crypto: require('node:crypto'), '../services/redisCache': {}, '../services/rideSearch': {}, '../services/rideCategoryModel': require('../services/rideCategoryModel'),
+        '../services/driverDispatch': {},
         '../db/Connect_Db': pool, '../socket/socketManager': { getIO: () => ({ to: room => ({ emit: (event, data) => events.push({ room, event, data }) }) }) },
         '../services/pushNotificationService': { notifyCustomer: async () => { pushes++; } }, '../utils/driverHelper': {},
     };

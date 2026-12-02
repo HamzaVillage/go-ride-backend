@@ -76,7 +76,9 @@ const farecalculationController = {
             }
 
             // Grouping logic for "cars" (Mini, AC, Premium)
-            const carTypes = ['Mini', 'AC', 'Premium'];
+            const carTypes = allRates.filter(rate => rate.Search_Family === 'car' ||
+                (rate.Search_Family == null && ['mini','ac','premium'].includes(String(rate.Vehicle_Type).trim().toLowerCase())))
+                .map(rate => rate.Vehicle_Type);
             const cars = estimated_fares.filter(f => carTypes.includes(f.vehicle_type));
             const other_vehicles = estimated_fares.filter(f => !carTypes.includes(f.vehicle_type));
 

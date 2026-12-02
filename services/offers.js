@@ -241,6 +241,19 @@ async function finish(conn, ride) {
     [ride.Ride_ID_Pk],
   );
 }
+// Added search categories keep the ride's already-reserved offer and its cap.
+// Previewing categories never reserves another promotion or changes the base fare.
+async function riderFarePreview(conn, ride) {
+  let snapshot = null;
+  if (ride.Rider_Offer_ID) {
+    [[snapshot]] = await conn.query("SELECT * FROM ride_promotions WHERE ride_id=? AND audience='rider' AND state='reserved'", [ride.Ride_ID_Pk]);
+    if (!snapshot) throw fail(409, 'Offer reservation is unavailable. Please refresh your ride.');
+  }
+  return gross => {
+    const discount = snapshot ? benefit(snapshot, Math.min(gross, Number(snapshot.discount_base_limit))) : 0;
+    return {discount_amount: discount, customer_payable: money(gross - discount)};
+  };
+}
 async function updateRiderFare(conn, ride, gross) {
   if (!Object.hasOwn(ride, "Customer_Payable")) return null;
   let discount = 0;
@@ -313,6 +326,7 @@ module.exports = {
   driverBenefit,
   finish,
   updateRiderFare,
+  riderFarePreview,
   creditRiderDiscount,
   publicQuote,
 };

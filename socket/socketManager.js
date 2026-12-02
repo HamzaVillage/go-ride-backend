@@ -35,7 +35,8 @@ function initSocket(server) {
         // Path 1: Normal JWT auth for riders/drivers
         if (token) {
             try {
-                const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your_fallback_secret');
+                if (!process.env.JWT_SECRET) return next(new Error('Authentication is temporarily unavailable.'));
+                const decoded = jwt.verify(token, process.env.JWT_SECRET);
                 if (decoded.auth_type === 'staff') return next(new Error('Staff sessions cannot access mobile sockets.'));
                 socket.user = decoded; // { userId, role, phone }
                 return next();

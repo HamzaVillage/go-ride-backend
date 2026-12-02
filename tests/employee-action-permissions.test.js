@@ -50,7 +50,7 @@ function poolFor(rows) {
     },
   };
 }
-test("all 16 numeric codes match the supplied catalog and legacy aliases still work", () => {
+test("all 17 numeric codes match the supplied catalog and legacy aliases still work", () => {
   NUMBERED_SCREENS.forEach((key, index) => {
     assert.equal(screenKey(String(index + 1).padStart(2, "0")), key);
     assert.equal(screenKey(key), key);
@@ -58,7 +58,8 @@ test("all 16 numeric codes match the supplied catalog and legacy aliases still w
   assert.equal(screenKey("11"), "offers");
   assert.equal(screenKey("12"), "city_to_city_drivers");
   assert.equal(screenKey("00"), null);
-  assert.equal(screenKey("17"), null);
+  assert.equal(screenKey("17"), "otp_codes");
+  assert.equal(screenKey("18"), null);
 });
 test("role grants union actions while all-zero assignments give no screen access", async () => {
   const f = poolFor([

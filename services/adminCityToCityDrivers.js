@@ -1,6 +1,8 @@
 const { createCityToCityDrivers, validateApplication, fail, validSavedCar } = require('./cityToCityDrivers');
 const { getAccess, requirePermission } = require('./employeeAccess');
-function createAdminCityToCityDrivers(pool) {
+const { storeDocument } = require('./adminDriverDocuments');
+const fs = require('node:fs/promises');
+function createAdminCityToCityDrivers(pool, { store = storeDocument, remove = file => fs.unlink(file) } = {}) {
     const profiles = createCityToCityDrivers(pool);
     function id(value) { if (!/^[1-9]\d*$/.test(String(value)) || Number(value) > 2147483647) throw fail(400, 'Invalid driver ID.'); return Number(value); }
     async function actor(conn, userId) {
@@ -52,6 +54,39 @@ function createAdminCityToCityDrivers(pool) {
         async document(driverId, documentId) {
             const [rows] = await pool.query('SELECT file_key FROM city_to_city_driver_documents WHERE id=? AND city_to_city_driver_id=?', [id(documentId),id(driverId)]);
             if (!rows.length) throw fail(404, 'Document not found.'); return rows[0].file_key;
+        },
+        async uploadDocument(driverId, actorId, type, body = {}, file) {
+            driverId = id(driverId);
+            if (!['photo','cnic_front','cnic_back','license','vehicle_registration'].includes(type)) throw fail(400, 'Choose a valid document type.');
+            const vehicleId = type === 'vehicle_registration' ? id(body.vehicle_id) : null;
+            if (type !== 'vehicle_registration' && body.vehicle_id) throw fail(400, 'Identity documents must belong to the driver.');
+            const expectedId = body.expected_document_id ? id(body.expected_document_id) : null;
+            const conn = await pool.getConnection();
+            let saved;
+            try {
+                await conn.beginTransaction(); await actor(conn, actorId);
+                const [drivers] = await conn.query('SELECT id,application_status FROM city_to_city_drivers WHERE id=? FOR UPDATE', [driverId]);
+                if (!drivers.length) throw fail(404, 'Driver not found.');
+                if (!['draft','pending','rejected'].includes(drivers[0].application_status)) throw fail(409, 'Documents can only be uploaded for an application under review.');
+                const [trips] = await conn.query("SELECT id FROM city_to_city_trips WHERE city_to_city_driver_id=? AND status IN ('boarding','in_progress') LIMIT 1 FOR UPDATE", [driverId]);
+                if (trips.length) throw fail(409, 'Resolve the active trip before changing documents.');
+                if (vehicleId) {
+                    const [vehicles] = await conn.query('SELECT id FROM city_to_city_vehicles WHERE id=? AND city_to_city_driver_id=? AND is_active=1 FOR UPDATE', [vehicleId,driverId]);
+                    if (!vehicles.length) throw fail(400, 'Select an active vehicle belonging to this driver.');
+                }
+                const [current] = await conn.query('SELECT id FROM city_to_city_driver_documents WHERE city_to_city_driver_id=? AND document_type=? AND vehicle_id <=> ? ORDER BY id DESC LIMIT 1 FOR UPDATE', [driverId,type,vehicleId]);
+                if (Number(current[0]?.id || 0) !== Number(expectedId || 0)) throw fail(409, 'This document changed. Reload the application before uploading.');
+                saved = await store(file, type);
+                const [result] = await conn.query("INSERT INTO city_to_city_driver_documents (city_to_city_driver_id,vehicle_id,document_type,file_key,review_status) VALUES (?,?,?,?,'pending')", [driverId,vehicleId,type,saved.storedPath]);
+                // A replacement is a new revision; preserve the previous document.
+                await conn.query("UPDATE city_to_city_drivers SET application_status='pending',rejection_reason=NULL,is_online=0 WHERE id=?", [driverId]);
+                await conn.commit();
+                return { id: result.insertId, document_type: type, vehicle_id: vehicleId, review_status: 'pending' };
+            } catch (error) {
+                await conn.rollback().catch(() => {});
+                if (saved && error.status && error.status < 500) await remove(saved.filePath).catch(() => {});
+                throw error;
+            } finally { conn.release(); }
         },
         async review(driverId, actorId, body) {
             driverId = id(driverId);

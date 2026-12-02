@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createAdminDirectoriesService } = require('../services/adminDirectories');
-function fixture({ empty = false, fail = false, columns = ['id', 'created_at', 'status'] } = {}) {
+function fixture({ empty = false, fail = false, driverId = null, columns = ['id', 'created_at', 'status'] } = {}) {
     const queries = []; let released = 0;
     const query = async (sql, params) => {
         queries.push({ sql, params });
@@ -9,7 +9,7 @@ function fixture({ empty = false, fail = false, columns = ['id', 'created_at', '
         if (sql.startsWith('SHOW')) return [columns.map(Field => ({ Field }))];
         if (fail) throw new Error('private database failure');
         if (sql.startsWith('SELECT COUNT')) return [[{ total: empty ? 0 : '21' }]];
-        return [empty ? [] : [{ id: 7, fare: '120.50', rider: null, driver: null, trips: '3', joined_at: null, ride_at: '1794000000000', created_at: '1794000000000' }]];
+        return [empty ? [] : [{ id: 7, driver_id: driverId, fare: '120.50', rider: null, driver: null, trips: '3', joined_at: null, ride_at: '1794000000000', created_at: '1794000000000' }]];
     };
     const pool = { query, getConnection: async () => ({ query, release() { released++; } }) };
     return { service: createAdminDirectoriesService(pool), queries, released: () => released };
@@ -51,4 +51,38 @@ test('empty lists stay empty and query failures release connections', async () =
         assert.equal(data.pagination.total, 0); assert.deepEqual(data[method === 'support' ? 'queries' : method], []);
         const failed = fixture({ fail: true }); await assert.rejects(async () => failed.service[method](), /private database failure/); assert.equal(failed.released(), 1);
     }
+});
+
+
+test('rides expose the canonical GRD driver code and leave unassigned rides without a code', async () => {
+    const assigned = await fixture({ driverId: 381 }).service.rides();
+    assert.equal(assigned.rides[0].driver_id, 381);
+    assert.equal(assigned.rides[0].driver_code, 'GRD-1381');
+    const unassigned = await fixture().service.rides();
+    assert.equal(unassigned.rides[0].driver_code, null);
+});
+
+
+test('GRD driver searches match the exact assigned driver in counts and every result page', async () => {
+    for (const q of ['GRD-1381', ' grd-1381 ']) {
+        const f = fixture({ driverId: 381 });
+        await f.service.rides({ q, page: '2', status: 'completed' }, 9);
+        for (const { sql, params } of f.queries) {
+            assert.match(sql, /WHERE r\.Driver_ID_Fk = \? AND LOWER\(r\.Ride_Status\) = \? AND d\.Franchiser_ID_FK = \?/);
+            assert.deepEqual(params.slice(0, 3), [381, 'completed', 9]);
+            assert.doesNotMatch(sql, /LIKE/);
+        }
+        assert.deepEqual(f.queries[1].params.slice(-2), [20, 20]);
+    }
+});
+
+test('invalid GRD codes cannot turn into an unfiltered rides query', async () => {
+    for (const q of ['GRD-1000', 'GRD-999', 'GRD-999999999999999999999']) {
+        const f = fixture(); await f.service.rides({ q });
+        assert.match(f.queries[0].sql, /r\.Driver_ID_Fk = \?/);
+        assert.equal(f.queries[0].params[0], -1);
+    }
+    const tooLong = fixture();
+    await assert.rejects(async () => tooLong.service.rides({ q: 'GRD-' + '9'.repeat(100) }), { status: 400 });
+    assert.equal(tooLong.queries.length, 0);
 });

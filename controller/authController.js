@@ -108,7 +108,7 @@ const authController = {
                 const [userResult] = await conn.query(
                     `INSERT INTO users (User_Name, Email, Password, Mobile, Role, Unique_ID) 
                      VALUES (?, ?, ?, ?, ?, ?)`,
-                    [payload.full_name, payload.email, payload.password, normalizedPhone, 'rider', uniqueId]
+                    [payload.full_name, payload.email || null, payload.password, normalizedPhone, 'rider', uniqueId]
                 );
 
                 const userId = userResult.insertId;
@@ -180,10 +180,16 @@ const authController = {
     },
 
     register: async (req, res) => {
-        const { full_name, email, phone, password, confirm_password } = req.body;
+        const { full_name, phone, password, confirm_password } = req.body;
+        const email = typeof req.body.email === 'string' ? req.body.email.trim() || null : null;
 
-        if (!phone || !password || !full_name || !email) {
+        if (!phone || !password || !full_name) {
             return res.status(400).json({ success: false, message: "Missing required fields" });
+        }
+
+        if ((req.body.email != null && typeof req.body.email !== 'string') ||
+            (email && (email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address." });
         }
 
         if (password !== confirm_password) {

@@ -70,6 +70,7 @@ async function getFcmTokenForDriver(driverId) {
 }
 
 const ANDROID_CHANNEL_ID = 'goride_rides';
+const RIDE_REQUEST_CHANNEL_ID = 'goride_ride_requests_v1';
 
 /**
  * Send push notification to a single device. Never throws; logs errors so ride flow is never affected.
@@ -82,14 +83,15 @@ async function sendPushToDevice(token, title, body, data = {}) {
     const fb = getFirebaseAdmin();
     if (!fb) {
         console.log('🔔 [FCM] sendPushToDevice: Firebase Admin not initialized, skip');
-        return;
+        return false;
     }
     if (!token) {
         console.log('🔔 [FCM] sendPushToDevice: no token, skip');
-        return;
+        return false;
     }
     const dataStr = {};
     Object.keys(data).forEach(k => { dataStr[k] = String(data[k]); });
+    const rideRequest = data.event === 'new_ride_request';
     try {
         const message = {
             token,
@@ -97,21 +99,26 @@ async function sendPushToDevice(token, title, body, data = {}) {
             data: dataStr,
             android: {
                 priority: 'high',
+                ...(rideRequest ? {ttl: 30000} : {}),
                 notification: {
-                    channelId: ANDROID_CHANNEL_ID,
+                    channelId: rideRequest ? RIDE_REQUEST_CHANNEL_ID : ANDROID_CHANNEL_ID,
+                    ...(rideRequest ? {sound: 'riderequest', tag: `ride-request-${data.ride_id}`} : {}),
                     ...(data.event === 'ride_chat_message' ? { tag: `ride-chat-${data.ride_id}` } : {}),
                 },
             },
             apns: {
-                payload: { aps: { sound: 'default', contentAvailable: true } },
+                ...(rideRequest ? {headers: {'apns-priority': '10', 'apns-push-type': 'alert', 'apns-expiration': String(Math.floor(Date.now() / 1000) + 30)}} : {}),
+                payload: { aps: { sound: rideRequest ? 'riderequest.caf' : 'default', contentAvailable: true } },
                 fcmOptions: {},
             },
         };
         console.log('🔔 [FCM] Sending push:', { title, body, data: dataStr, tokenPreview: tokenPreview(token) });
         const msgId = await fb.messaging().send(message);
         console.log('🔔 [FCM] Push sent successfully messageId=', msgId);
+        return true;
     } catch (e) {
         console.warn('🔔 [FCM] Push send error:', e?.message || e);
+        return false;
     }
 }
 

@@ -7,13 +7,14 @@ const vm = require('node:vm');
 // Controller-level concurrency tests with a transactional, row-locking DB double.
 // These never connect to a database, SMS service or notification provider.
 // Real InnoDB isolation/engine behavior must also be checked before deployment.
-function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presenceOverrides = {}, rideAgeSeconds = 0 } = {}) {
+function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presenceOverrides = {}, rideAgeSeconds = 0, categories = null, driverTypes = {} } = {}) {
     const rides = new Map([1, 2].map(id => [id, {
         Ride_ID_Pk: id, User_ID_Fk: 99, Driver_ID_Fk: null,
+        ...(categories ? {Fare: 400, Customer_Payable: 400, Rider_Discount: 0, Search_Categories: JSON.stringify(categories), Search_Revision: 0, Search_Next_Prompt_Seconds: 300} : {}),
         Search_Age_Seconds: rideAgeSeconds, Ride_Status: 'Requested', Vehicle_Type: 'mini', Pickup_Lat: 24.86, Pickup_Lng: 67.0,
     }]));
     const drivers = new Map([10, 20].map(id => [id, {
-        id, User_ID_FK: id, status: 'active', vehicle_type: 'mini', Is_Available: 1,
+        id, User_ID_FK: id, status: 'active', vehicle_type: driverTypes[id] || 'mini', Is_Available: 1,
     }]));
     const locks = new Map();
     const events = [];
@@ -55,6 +56,13 @@ function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presen
             destroy() { finish(); this.released = true; },
             async query(sql, args = []) {
                 if (sql.includes('FROM sysconfigsetup')) return [[{ dispatch_radius_km: 5, dispatch_min_radius_km: 1 }]];
+                if (sql.includes('FROM ride_promotions')) return [[{discount_percent:20,max_discount:100,discount_base_limit:400}]];
+                if (sql.startsWith('SELECT Search_Family')) return [[{Search_Family: 'car'}]];
+                if (sql.includes('FROM fare_policy')) return [[]];
+                if (sql.includes('FROM vehicle_fare_rate')) return [[
+                    {Vehicle_Type:'Mini',Search_Family:'car',Is_Active:1,Base_Fare:100,Per_Km_Rate:20,Per_Minute_Rate:1,Fee_Percentage:10},
+                    {Vehicle_Type:'AC',Search_Family:'car',Is_Active:1,Base_Fare:200,Per_Km_Rate:50,Per_Minute_Rate:1,Fee_Percentage:10},
+                ]];
                 const id = Number(args[0]);
                 if (sql.includes('FROM drivers')) {
                     if (sql.includes('FOR UPDATE')) {
@@ -82,11 +90,22 @@ function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presen
                 }
                 assert.equal(active, true, 'ride mutations must be transactional');
                 if (failUpdate) throw new Error('Simulated write failure');
+                if (sql.startsWith('UPDATE ride_promotions')) return [{affectedRows:1}];
                 if (sql.startsWith('DELETE FROM ride_chat_messages')) return [{ affectedRows: 0 }];
-                if (sql.includes("Ride_Status = 'Accepted'")) {
+                if (sql.startsWith('UPDATE ride_history SET Rider_Discount')) {
+                    const rideId = Number(args[2]), ride = writes.get(rideId) || rides.get(rideId);
+                    writes.set(rideId, {...ride, Rider_Discount: args[0], Customer_Payable: args[1]});
+                } else if (sql.startsWith('UPDATE ride_history SET Vehicle_Type')) {
+                    const rideId = Number(args.at(-1)), ride = writes.get(rideId) || rides.get(rideId);
+                    const fields = ['Vehicle_Type','Fare','Distance','Duration','Base_Fare','Per_Km_Rate','Night_Charge','Peak_Hour_Surcharge','Waiting_Charges','Is_Peak_Hour','Is_Night_Ride','Fee_Percentage','Organization_Fee'];
+                    writes.set(rideId, {...ride, ...Object.fromEntries(fields.map((field,index) => [field,args[index]]))});
+                } else if (sql.startsWith('UPDATE ride_history SET Search_Categories')) {
+                    const rideId = Number(args[2]), ride = writes.get(rideId) || rides.get(rideId);
+                    writes.set(rideId, {...ride, Search_Categories: args[0], Search_Next_Prompt_Seconds: args[1], Search_Revision: Number(ride.Search_Revision || 0) + 1});
+                } else if (sql.includes("Ride_Status = 'Accepted'")) {
                     assert.match(sql, /AND Ride_Status = 'Requested' AND Driver_ID_Fk IS NULL/);
-                    assert.match(sql, /TIMESTAMPDIFF\(SECOND, CreatedAt, NOW\(\)\) < \?/);
-                    const ride = rides.get(Number(args[1]));
+                    assert.doesNotMatch(sql, /TIMESTAMPDIFF/);
+                    const ride = writes.get(Number(args[1])) || rides.get(Number(args[1]));
                     if (!ride || ride.Ride_Status !== 'Requested' || ride.Driver_ID_Fk !== null) return [{ affectedRows: 0 }];
                     writes.set(ride.Ride_ID_Pk, { ...ride, Driver_ID_Fk: id, Ride_Status: 'Accepted' });
                 } else if (sql.includes("Ride_Status = 'Cancelled'")) {
@@ -109,6 +128,7 @@ function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presen
         '../services/redisCache': require('../services/redisCache'),
         '../services/rideSearch': require('../services/rideSearch'),
         crypto: require('node:crypto'),
+        '../services/rideCategoryModel': require('../services/rideCategoryModel'),
         '../services/driverDispatch': require('../services/driverDispatch'),
         '../db/Connect_Db': pool,
         '../socket/socketManager': { getIO: () => ({ in: () => ({ fetchSockets: async () => [...drivers.values()].map(d => ({ data: { driverPresence: { driverId: d.id, userId: d.User_ID_FK, vehicle_type: d.vehicle_type, lat: 24.86, lng: 67.0, updatedAt: Date.now(), ...presenceOverrides } } })) }), to: room => ({ emit(event, payload) {
@@ -124,12 +144,12 @@ function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presen
         return dependencies[id];
     }, console: { log() {}, warn() {}, error() {} } };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../controller/rideController.js'), 'utf8'), context);
-    async function call(action, userId, rideId = 1) {
+    async function call(action, userId, rideId = 1, body = {}) {
         const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
-        await context.module.exports[action]({ user: { userId, phone: `mock-${userId}` }, body: { ride_id: rideId, reason: 'Changed plans' } }, res);
+        await context.module.exports[action]({ user: { userId, phone: `mock-${userId}` }, body: { ride_id: rideId, reason: 'Changed plans', ...body } }, res);
         return res;
     }
-    return { rides, drivers, events, connections, call, assertClean() {
+    return { pool, rides, drivers, events, connections, call, assertClean() {
         assert.equal(locks.size, 0);
         assert.ok(connections.every(c => c.released));
     } };
@@ -140,7 +160,7 @@ test('two drivers accepting concurrently produce one winner', async () => {
     const results = await Promise.all([f.call('acceptRide', 10), f.call('acceptRide', 20)]);
     assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 409]);
     assert.equal(results.find(r => r.statusCode === 409).body.code, 'RIDE_UNAVAILABLE');
-    assert.equal(f.events.filter(e => e.event === 'ride_unavailable').length, 1);
+    assert.deepEqual(f.events.filter(e => e.event === 'ride_unavailable').map(e => e.room).sort(), ['vehicle:ac', 'vehicle:mini']);
     f.assertClean();
 });
 
@@ -222,16 +242,15 @@ test('acceptance enforces the expanding radius rather than the final maximum', a
     const early = fixture({ presenceOverrides: { lat: 24.88 } });
     assert.equal((await early.call('acceptRide', 10)).statusCode, 409);
     early.assertClean();
-    const expanded = fixture({ presenceOverrides: { lat: 24.88 }, rideAgeSeconds: 20 });
+    const expanded = fixture({ presenceOverrides: { lat: 24.88 }, rideAgeSeconds: 60 });
     assert.equal((await expanded.call('acceptRide', 10)).statusCode, 200);
     expanded.assertClean();
 });
 
-test('acceptance is rejected after final search window even before expiry worker runs', async () => {
-    const f = fixture({ rideAgeSeconds: 50 });
-    assert.equal((await f.call('acceptRide', 10)).statusCode, 409);
-    assert.equal(f.rides.get(1).Driver_ID_Fk, null);
-    assert.equal(f.events.length, 0);
+test('original category remains acceptable after the five-minute category prompt', async () => {
+    const f = fixture({ rideAgeSeconds: 300 });
+    assert.equal((await f.call('acceptRide', 10)).statusCode, 200);
+    assert.equal(f.rides.get(1).Driver_ID_Fk, 10);
     f.assertClean();
 });
 
@@ -283,4 +302,112 @@ test('owner can dismiss an already-expired search but completed rides remain pro
     assert.equal(f.rides.get(2).Ride_Status, 'Completed');
     assert.equal(f.events.length, 0);
     f.assertClean();
+});
+
+
+const {snapshotRide} = require('../services/rideCategoryModel');
+const {createRideCategoryService} = require('../services/rideCategories');
+const selectedFares = () => [
+    snapshotRide({Vehicle_Type:'Mini',Fare:400,Distance:8,Duration:15,Customer_Payable:400,Fee_Percentage:10,Organization_Fee:36.36}),
+    snapshotRide({Vehicle_Type:'AC',Fare:740,Distance:10,Duration:20,Customer_Payable:740,Fee_Percentage:10,Organization_Fee:67.27}),
+    snapshotRide({Vehicle_Type:'Premium',Fare:1070,Distance:10,Duration:20,Customer_Payable:1070,Fee_Percentage:10,Organization_Fee:97.27}),
+];
+test('an approved AC driver can accept a Mini-only request at the Mini fare and commission', async () => {
+    const f = fixture({categories: [selectedFares()[0]], driverTypes: {20: 'ac'}});
+    const res = await f.call('acceptRide', 20, 1, {offer_category: 'Mini'});
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ride.Vehicle_Type, 'Mini');
+    assert.equal(res.body.ride.Fare, 400);
+    assert.equal(res.body.ride.Customer_Payable, 400);
+    assert.equal(res.body.ride.Organization_Fee, 36.36);
+    assert.equal(f.drivers.get(20).vehicle_type, 'ac');
+    f.assertClean();
+});
+test('a Mini driver cannot select an AC offer, even when both categories are searching', async () => {
+    const f = fixture({categories: selectedFares()});
+    const res = await f.call('acceptRide', 10, 1, {offer_category: 'AC', vehicle_type: 'AC'});
+    assert.equal(res.statusCode, 409);
+    assert.equal(f.rides.get(1).Driver_ID_Fk, null);
+    f.assertClean();
+});
+test('an AC driver cannot upgrade a Mini-only customer booking to an unselected AC fare', async () => {
+    const f = fixture({categories: [selectedFares()[0]], driverTypes: {20: 'ac'}});
+    const res = await f.call('acceptRide', 20, 1, {offer_category: 'AC'});
+    assert.equal(res.statusCode, 409);
+    assert.equal(f.rides.get(1).Driver_ID_Fk, null);
+    assert.equal(f.rides.get(1).Fare, 400);
+    f.assertClean();
+});
+test('Mini and AC drivers racing for a Mini request produce one winner at the Mini price', async () => {
+    const f = fixture({categories: [selectedFares()[0]], driverTypes: {20: 'ac'}});
+    const results = await Promise.all([f.call('acceptRide', 20), f.call('acceptRide', 10)]);
+    assert.deepEqual(results.map(result => result.statusCode).sort(), [200, 409]);
+    assert.equal(f.rides.get(1).Vehicle_Type, 'Mini');
+    assert.equal(f.rides.get(1).Fare, 400);
+    f.assertClean();
+});
+test('accepting a displayed Mini offer does not silently switch to AC after category expansion', async () => {
+    const f = fixture({categories: selectedFares(), driverTypes: {20: 'ac'}});
+    const res = await f.call('acceptRide', 20, 1, {offer_category: 'Mini'});
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(res.body.ride.Vehicle_Type, 'Mini');
+    assert.equal(res.body.ride.Fare, 400);
+    f.assertClean();
+});
+test('an AC winner finalizes its quoted fare and removes the request from every selected category', async () => {
+    const f = fixture({categories:selectedFares(),driverTypes:{20:'ac'},rideAgeSeconds:600});
+    const res = await f.call('acceptRide',20);
+    assert.equal(res.statusCode,200,JSON.stringify(res.body));
+    assert.equal(res.body.ride.Fare,740); assert.equal(res.body.ride.Customer_Payable,740);
+    assert.equal(res.body.ride.Distance,10); assert.equal(res.body.ride.Duration,20);
+    assert.equal(res.body.ride.Vehicle_Type,'AC'); assert.equal(res.body.ride.Organization_Fee,67.27);
+    assert.deepEqual(f.events.filter(e=>e.event==='ride_unavailable').map(e=>e.room).sort(),['vehicle:ac','vehicle:mini','vehicle:premium']);
+    f.assertClean();
+});
+test('a Mini winner keeps the original confirmed fare after more categories were added', async () => {
+    const f = fixture({categories:selectedFares(),rideAgeSeconds:900});
+    const res = await f.call('acceptRide',10);
+    assert.equal(res.statusCode,200,JSON.stringify(res.body)); assert.equal(res.body.ride.Fare,400);
+    assert.equal(res.body.ride.Vehicle_Type,'Mini'); f.assertClean();
+});
+test('different-category drivers racing still produce exactly one winner and one final fare', async () => {
+    const f = fixture({categories:selectedFares(),driverTypes:{20:'ac'},rideAgeSeconds:600});
+    const results = await Promise.all([f.call('acceptRide',10),f.call('acceptRide',20)]);
+    assert.deepEqual(results.map(r=>r.statusCode).sort(),[200,409]);
+    const ride = f.rides.get(1);
+    assert.equal(ride.Fare,ride.Driver_ID_Fk===10?400:740); f.assertClean();
+});
+test('failed AC acceptance rolls back its fare and preserves the original booking', async () => {
+    const f = fixture({categories:selectedFares(),driverTypes:{20:'ac'},rideAgeSeconds:600,failCommit:true});
+    assert.equal((await f.call('acceptRide',20)).statusCode,500);
+    assert.equal(f.rides.get(1).Fare,400); assert.equal(f.rides.get(1).Vehicle_Type,'mini');
+    assert.equal(f.rides.get(1).Driver_ID_Fk,null); assert.equal(f.events.length,0); f.assertClean();
+});
+for (const action of ['acceptRide','cancelRide']) {
+    test(`adding a category cannot resurrect or reprice a ride racing ${action}`, async () => {
+        const f = fixture({categories:selectedFares().slice(0,1),rideAgeSeconds:300});
+        const service = createRideCategoryService({pool:f.pool,secret:()=> 'fixture-secret',now:()=>Date.parse('2026-11-28T08:00:00Z'),route:async()=>({km:10,minutes:20})});
+        const quote = (await service.list(99,1)).categories[0].quote;
+        const result = await Promise.allSettled([service.add(99,1,quote), f.call(action,action==='acceptRide'?10:99)]);
+        assert.equal(result[1].status,'fulfilled'); assert.equal(result[1].value.statusCode,200);
+        if(result[0].status==='rejected')assert.equal(result[0].reason.status,409);
+        const ride=f.rides.get(1);assert.equal(ride.Ride_Status,action==='acceptRide'?'Accepted':'Cancelled');
+        assert.equal(ride.Fare,400); f.assertClean();
+    });
+}
+
+
+test('a Premium winner finalizes the Premium fare rather than the original Mini price', async () => {
+    const f=fixture({categories:selectedFares(),driverTypes:{20:'premium'},rideAgeSeconds:900});
+    const res=await f.call('acceptRide',20);
+    assert.equal(res.statusCode,200,JSON.stringify(res.body));assert.equal(res.body.ride.Fare,1070);
+    assert.equal(res.body.ride.Vehicle_Type,'Premium');assert.equal(res.body.ride.Organization_Fee,97.27);f.assertClean();
+});
+test('an added category keeps its previewed rider discount when accepted', async () => {
+    const snapshots=selectedFares().map(value=>({...value,discount_amount:80,customer_payable:value.fare-80}));
+    const f=fixture({categories:snapshots,driverTypes:{20:'ac'},rideAgeSeconds:600});
+    Object.assign(f.rides.get(1),{Rider_Offer_ID:7,Rider_Discount:80,Customer_Payable:320});
+    const res=await f.call('acceptRide',20);
+    assert.equal(res.statusCode,200,JSON.stringify(res.body));assert.equal(res.body.ride.Fare,740);
+    assert.equal(res.body.ride.Customer_Payable,660);assert.equal(res.body.ride.Rider_Discount,80);f.assertClean();
 });

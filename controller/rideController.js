@@ -4,8 +4,8 @@ const { settleRideCompletion, completionWalletSummary } = require('../services/r
 const { deleteRideChat, closeChatRoom } = require('../services/rideChatService');
 const crypto = require('crypto');
 const { cache } = require('../services/redisCache');
-const { expireSearch } = require('../services/rideSearch');
-const { getSearchConfig, getSearchState, getSearchDurationSeconds, category, validCoordinates, matchesRide, getDriverPresence, dispatchRide, nearbyDriverLocations, clearDriverPresence } = require('../services/driverDispatch');
+const { SEARCH_STAGE_SECONDS, getSearchConfig, getSearchState, category, validCoordinates, matchesRide, getDriverPresence, dispatchRide, nearbyDriverLocations, clearDriverPresence } = require('../services/driverDispatch');
+const {snapshotRide, rideCategories, categoryRide, driverCategoryRide, driverRideCategories, vehicleRooms} = require('../services/rideCategoryModel');
 const pool = require('../db/Connect_Db');
 const { getIO } = require('../socket/socketManager');
 const { notifyCustomer, notifyDriver } = require('../services/pushNotificationService');
@@ -24,7 +24,7 @@ const rideController = {
         // Always use the authenticated user's ID from JWT - never trust the body
         let user_id = req.user.userId;
 
-        if (!user_id || !pickup_location || !drop_location || !validCoordinates(pickup_lat, pickup_lng) || !validCoordinates(drop_lat, drop_lng) || !category(vehicle_type)) {
+        if (!user_id || !pickup_location || !drop_location || !validCoordinates(pickup_lat, pickup_lng) || !validCoordinates(drop_lat, drop_lng) || !category(vehicle_type) || !Number.isFinite(Number(fare)) || Number(fare) <= 0 || Number(fare) > 999999.99) {
             return res.status(400).json({ success: false, message: "Missing required fields for ride creation" });
         }
 
@@ -36,8 +36,10 @@ const rideController = {
 
             if (offers.enabled()) {
                 promotion = await offers.riderQuote(conn,user_id,Number(fare),{pickup:{latitude:pickup_lat,longitude:pickup_lng},destination:{latitude:drop_lat,longitude:drop_lng},vehicle_type});
-                await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
-                await conn.beginTransaction(); transactionOpen = true;
+            }
+            await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+            await conn.beginTransaction(); transactionOpen = true;
+            {
                 const [[owner]] = await conn.query('SELECT User_ID_Pk FROM users WHERE User_ID_Pk=? AND COALESCE(AccountDeleted,0)=0 FOR UPDATE',[user_id]);
                 if (!owner) throw Object.assign(new Error('Active rider account required.'),{status:403});
             }
@@ -57,7 +59,7 @@ const rideController = {
             await getSearchConfig(conn, { requireRideEnabled: true }); // Fail before creating a ride if search settings are invalid.
 
             // Snapshot the configured platform fee for this vehicle and agreed fare.
-            const [rateRows] = await conn.query("SELECT * FROM vehicle_fare_rate WHERE Vehicle_Type = ?", [vehicle_type]);
+            const [rateRows] = await conn.query("SELECT * FROM vehicle_fare_rate WHERE Vehicle_Type = ? AND Is_Active = 1", [vehicle_type]);
             if (!rateRows.length) throw Object.assign(new Error('Vehicle fare configuration is unavailable.'), { status: 503 });
             const platformFee = includedPlatformFee(rateRows[0], fare);
             const fee_percentage = platformFee.percentage;
@@ -82,6 +84,14 @@ const rideController = {
             );
 
             const confirmedOffer = await offers.reserve(conn,{rideId:result.insertId,userId:user_id,audience:'rider',gross:Number(fare),verifiedLimit:promotion?.discount_base_limit,expected:req.body.offer_quote});
+            const initialCategory = snapshotRide({Vehicle_Type: vehicle_type, Fare: fare, Distance:distance, Duration:duration,
+                Customer_Payable: confirmedOffer.customer_payable, Rider_Discount: confirmedOffer.discount_amount,
+                Base_Fare: base_fare, Per_Km_Rate: per_km_rate, Night_Charge: night_charge,
+                Peak_Hour_Surcharge: peak_hour_surcharge, Waiting_Charges: waiting_charges,
+                Is_Peak_Hour: is_peak_hour ? 1 : 0, Is_Night_Ride: is_night_ride ? 1 : 0,
+                Fee_Percentage: fee_percentage, Organization_Fee: organization_fee});
+            await conn.query('UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=300,Search_Revision=0 WHERE Ride_ID_Pk=?',
+                [JSON.stringify([initialCategory]), result.insertId]);
             if (transactionOpen) { await conn.commit(); transactionOpen = false; }
 
             try {
@@ -128,10 +138,9 @@ const rideController = {
             let search = null;
             if (ride.Ride_Status === 'Requested') {
                 search = getSearchState(ride, await getSearchConfig(conn));
-                if (search.exhausted) await expireSearch(conn, getIO(), ride, search);
             }
             return res.json({ success: true, rideId: ride.Ride_ID_Pk, status: ride.Ride_Status,
-                no_driver_available: ride.Cancellation_Reason === 'NO_DRIVER_AVAILABLE', search });
+                no_driver_available: ride.Ride_Status === 'Cancelled' && ride.Cancellation_Reason === 'NO_DRIVER_AVAILABLE', search });
         } catch (err) {
             console.error('Ride search status error:', err.message);
             return res.status(500).json({ success: false, message: 'Unable to check ride search' });
@@ -160,10 +169,16 @@ const rideController = {
             const types = vehicle_type ? vehicleTypes.filter(t => t === category(vehicle_type)) : vehicleTypes;
             const locations = [];
             for (const type of types) locations.push(...await nearbyDriverLocations(getIO(), db, Number(lat), Number(lng), config.maxRadiusKm, type));
-            const markers = locations.filter(p => String(p.userId) !== String(req.user.userId))
+            const uniqueLocations = new Map();
+            for (const point of locations) {
+                const identity = String(point.driverId ?? point.sessionId);
+                if (!uniqueLocations.has(identity) || uniqueLocations.get(identity).updatedAt < point.updatedAt) uniqueLocations.set(identity, point);
+            }
+            const markers = [...uniqueLocations.values()].filter(p => String(p.userId) !== String(req.user.userId))
                 .sort((a, b) => ((a.lat - lat) ** 2 + (a.lng - lng) ** 2) - ((b.lat - lat) ** 2 + (b.lng - lng) ** 2))
                 .slice(0, 30).map(p => ({
                     id: p.sessionId, vehicle_type: p.vehicle_type,
+                    service_categories: driverRideCategories(p.vehicle_type),
                     latitude: Number(Number(p.lat).toFixed(4)), longitude: Number(Number(p.lng).toFixed(4)),
                     heading: Number(p.heading) || 0, timestamp: p.updatedAt,
                 }));
@@ -221,6 +236,9 @@ const rideController = {
             }
 
             const searchConfig = await getSearchConfig(conn);
+            const allowedCategories = driverRideCategories(driverVehicleType);
+            const legacyCategoryFilter = allowedCategories.length === 1 ? '= ?' : `IN (${allowedCategories.map(() => '?').join(',')})`;
+            const searchCategoryFilter = allowedCategories.map(() => "JSON_CONTAINS(JSON_EXTRACT(r.Search_Categories, '$[*].vehicle_type'), JSON_QUOTE(?))").join(' OR ');
             const query = `
                 SELECT r.*, r.User_ID_FK AS User_ID_Fk, u.User_Name as rider_name,
                 (6371 * acos(LEAST(1, GREATEST(-1, cos(radians(?)) * cos(radians(Pickup_Lat)) * cos(radians(Pickup_Lng) - radians(?)) + sin(radians(?)) * sin(radians(Pickup_Lat)))))) AS distance_km
@@ -228,23 +246,27 @@ const rideController = {
                 LEFT JOIN users u ON r.User_ID_Fk = u.User_ID_Pk
                 WHERE r.Driver_ID_Fk IS NULL 
                 AND r.Ride_Status = 'Requested'
-                AND LOWER(TRIM(r.Vehicle_Type)) = ?
+                AND ((r.Search_Categories IS NULL AND LOWER(TRIM(r.Vehicle_Type)) ${legacyCategoryFilter})
+                    OR (${searchCategoryFilter}))
                 AND r.User_ID_Fk <> ?
-                AND TIMESTAMPDIFF(SECOND, r.CreatedAt, NOW()) < ?
-                HAVING distance_km <= LEAST(?, ? + FLOOR(GREATEST(0, TIMESTAMPDIFF(SECOND, r.CreatedAt, NOW())) / ?) * ?)
+                HAVING distance_km <= CASE
+                    WHEN TIMESTAMPDIFF(SECOND, r.CreatedAt, NOW()) < ${SEARCH_STAGE_SECONDS} THEN ?
+                    WHEN TIMESTAMPDIFF(SECOND, r.CreatedAt, NOW()) < ${SEARCH_STAGE_SECONDS * 2} THEN LEAST(?, ? * 2)
+                    ELSE ? END
                 ORDER BY distance_km ASC
                 LIMIT 50
             `;
 
-            const [rides] = await conn.query(query, [presence.lat, presence.lng, presence.lat, driverVehicleType, user.userId,
-                getSearchDurationSeconds(searchConfig),
-                searchConfig.maxRadiusKm, searchConfig.minRadiusKm, searchConfig.stageSeconds, searchConfig.stepKm]);
+            const [rides] = await conn.query(query, [presence.lat, presence.lng, presence.lat, ...allowedCategories, ...allowedCategories, user.userId,
+                searchConfig.minRadiusKm, searchConfig.maxRadiusKm, searchConfig.minRadiusKm, searchConfig.maxRadiusKm]);
+            const offersForDriver = rides.map(ride => driverCategoryRide(ride, driverVehicleType)).filter(Boolean);
+
 
             res.json({
                 success: true,
-                count: rides.length,
+                count: offersForDriver.length,
                 driver_vehicle_type: driverVehicleType,
-                data: rides
+                data: offersForDriver
             });
         } catch (err) {
             console.error("Get Nearby Rides Error:", err);
@@ -335,8 +357,23 @@ const rideController = {
 
             const presence = await getDriverPresence(getIO(), driver_id, user.userId);
             const search = getSearchState(ride, await getSearchConfig(conn));
-            if (search.exhausted || !matchesRide(presence, ride, search.radius_km) || category(driver.vehicle_type) !== category(ride.Vehicle_Type)) {
+            if (!matchesRide(presence, ride, search.radius_km)) {
                 return res.status(409).json({ success: false, code: 'RIDE_UNAVAILABLE', message: "Go online with a fresh GPS location near the pickup to accept this category." });
+            }
+
+            const requestedCategory = req.body.offer_category;
+            const selectedOffer = requestedCategory == null ? driverCategoryRide(ride, driver.vehicle_type) :
+                typeof requestedCategory === 'string' && driverRideCategories(driver.vehicle_type).includes(category(requestedCategory)) ? categoryRide(ride, requestedCategory) : null;
+            if (!selectedOffer) return res.status(409).json({success:false,code:'RIDE_UNAVAILABLE',message:'This category was not selected by the rider.'});
+            if (ride.Search_Categories != null) {
+                const promotion = await offers.updateRiderFare(conn, ride, Number(selectedOffer.Fare));
+                if (promotion && (Number(promotion.customer_payable) !== Number(selectedOffer.Customer_Payable) || Number(promotion.discount_amount) !== Number(selectedOffer.Rider_Discount))) {
+                    return res.status(409).json({success:false,code:'FARE_CHANGED',message:'The reserved category fare is unavailable. Please refresh.'});
+                }
+                await conn.query(`UPDATE ride_history SET Vehicle_Type=?,Fare=?,Distance=?,Duration=?,Base_Fare=?,Per_Km_Rate=?,Night_Charge=?,Peak_Hour_Surcharge=?,Waiting_Charges=?,Is_Peak_Hour=?,Is_Night_Ride=?,Fee_Percentage=?,Organization_Fee=? WHERE Ride_ID_Pk=?`,
+                    [selectedOffer.Vehicle_Type,selectedOffer.Fare,selectedOffer.Distance,selectedOffer.Duration,selectedOffer.Base_Fare,selectedOffer.Per_Km_Rate,selectedOffer.Night_Charge,selectedOffer.Peak_Hour_Surcharge,selectedOffer.Waiting_Charges,selectedOffer.Is_Peak_Hour,selectedOffer.Is_Night_Ride,selectedOffer.Fee_Percentage,selectedOffer.Organization_Fee,ride_id]);
+                const selectedCategories = ride.Search_Categories;
+                Object.assign(ride, selectedOffer, {Search_Categories: selectedCategories});
             }
 
             if (offers.enabled()) {
@@ -346,8 +383,8 @@ const rideController = {
             }
 
             const [acceptResult] = await conn.query(
-                "UPDATE ride_history SET Driver_ID_Fk = ?, Ride_Status = 'Accepted' WHERE Ride_ID_Pk = ? AND Ride_Status = 'Requested' AND Driver_ID_Fk IS NULL AND TIMESTAMPDIFF(SECOND, CreatedAt, NOW()) < ?",
-                [driver_id, ride_id, search.duration_seconds]
+                "UPDATE ride_history SET Driver_ID_Fk = ?, Ride_Status = 'Accepted' WHERE Ride_ID_Pk = ? AND Ride_Status = 'Requested' AND Driver_ID_Fk IS NULL",
+                [driver_id, ride_id]
             );
 
             if (acceptResult.affectedRows !== 1) {
@@ -375,7 +412,7 @@ const rideController = {
                 const io = getIO();
                 const riderRoom = `user:${updatedRide[0].User_ID_Fk}`;
                 const rideRoom = `ride:${ride_id}`;
-                const vehicleRoom = `vehicle:${String(updatedRide[0].Vehicle_Type).toLowerCase()}`;
+                const rooms = vehicleRooms(ride);
 
                 const payload = { ride_id, driver_id, ride: updatedRide[0] };
 
@@ -390,10 +427,7 @@ const rideController = {
                 // Push notification to customer (await so send is attempted before response; errors must not affect ride flow)
                 try { await notifyCustomer(updatedRide[0].User_ID_Fk, 'Ride accepted', 'Your driver is on the way.', { ride_id: String(ride_id), event: 'ride_accepted' }); } catch (e) { console.warn('Push notify error:', e?.message); }
 
-                console.log(`📡 Emitting ride_unavailable to ${vehicleRoom}`);
-                io.to(vehicleRoom).emit("ride_unavailable", {
-                    ride_id
-                });
+                for (const room of rooms) io.to(room).emit("ride_unavailable", {ride_id});
             } catch (socketErr) {
                 console.error("Socket emit error (non-blocking):", socketErr.message);
             }
@@ -507,7 +541,7 @@ const rideController = {
                         } catch (e) { console.warn('Push notify error:', e?.message); }
                     } else {
                         // Rider abandoned before acceptance → notify drivers in vehicle room; push to customer only
-                        io.to(`vehicle:${String(ride.Vehicle_Type).toLowerCase()}`).emit("ride_unavailable", { ride_id });
+                        for (const room of vehicleRooms(ride)) io.to(room).emit("ride_unavailable", { ride_id });
                         try { await notifyCustomer(ride.User_ID_Fk, 'Ride cancelled', 'Your ride was cancelled.', pushData); } catch (e) { console.warn('Push notify error:', e?.message); }
                     }
                 }
@@ -724,6 +758,11 @@ const rideController = {
             const fee=Number(ride.Fee_Percentage)>0 ? includedPlatformFee({Fee_Percentage:ride.Fee_Percentage},Number(fare)).fee : Number(ride.Organization_Fee||0);
             const promotion=await offers.updateRiderFare(conn,ride,Number(fare));
             await conn.query('UPDATE ride_history SET Fare=?,Organization_Fee=? WHERE Ride_ID_Pk=?',[Number(fare),fee,ride_id]);
+            if (ride.Search_Categories != null) {
+                const selected = rideCategories(ride).map(value => value.vehicle_type === category(ride.Vehicle_Type) ?
+                    {...value, fare:Number(fare), organization_fee:fee, customer_payable:promotion?.customer_payable ?? Number(fare), discount_amount:promotion?.discount_amount ?? 0} : value);
+                await conn.query('UPDATE ride_history SET Search_Categories=?,Search_Revision=Search_Revision+1 WHERE Ride_ID_Pk=?',[JSON.stringify(selected),ride_id]);
+            }
             await conn.commit();open=false;
             try {
                 const [[fresh]]=await conn.query('SELECT *,User_ID_FK AS User_ID_Fk,TIMESTAMPDIFF(SECOND,CreatedAt,NOW()) AS Search_Age_Seconds FROM ride_history WHERE Ride_ID_Pk=?',[ride_id]);
@@ -950,6 +989,19 @@ const rideController = {
 
     getDriverEarnings: async (req, res) => {
         const user = req.user;
+        // Keep omitted period compatible with existing clients (all-time).
+        const period = req.query.period || 'all';
+        const periods = {
+            all: '',
+            day: ' AND e.Earned_At >= CURDATE() AND e.Earned_At < CURDATE() + INTERVAL 1 DAY',
+            week: ' AND e.Earned_At >= DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY) AND e.Earned_At < DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY) + INTERVAL 7 DAY',
+            month: " AND e.Earned_At >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND e.Earned_At < DATE_FORMAT(CURDATE(), '%Y-%m-01') + INTERVAL 1 MONTH",
+        };
+        if (typeof period !== 'string' || !Object.prototype.hasOwnProperty.call(periods, period)) {
+            return res.status(400).json({ success: false, message: 'Invalid earnings period. Use day, week, month or all.' });
+        }
+        // Use the same database clock as the Earned_At = NOW() settlement writes.
+        const periodFilter = periods[period];
         let conn;
         try {
             conn = await pool.getConnection();
@@ -963,7 +1015,7 @@ const rideController = {
             }
             const driverId = driverRows[0].id;
 
-            const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
+            const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 50, 100));
             const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
 
             const [rows] = await conn.query(
@@ -971,15 +1023,15 @@ const rideController = {
                  r.Pickup_Location, r.Drop_Location, r.Ride_Date
                  FROM driver_earnings e
                  LEFT JOIN ride_history r ON r.Ride_ID_Pk = e.Ride_ID_Fk
-                 WHERE e.Driver_ID_Fk = ?
-                 ORDER BY e.Earned_At DESC
+                 WHERE e.Driver_ID_Fk = ?${periodFilter}
+                 ORDER BY e.Earned_At DESC, e.Earning_ID_Pk DESC
                  LIMIT ? OFFSET ?`,
                 [driverId, limit, offset]
             );
 
             const [summaryRows] = await conn.query(
-                `SELECT COUNT(*) as total_rides, COALESCE(SUM(Driver_Earning), 0) as total_earning
-                 FROM driver_earnings WHERE Driver_ID_Fk = ?`,
+                `SELECT COUNT(*) as total_rides, COALESCE(SUM(e.Driver_Earning), 0) as total_earning
+                 FROM driver_earnings e WHERE e.Driver_ID_Fk = ?${periodFilter}`,
                 [driverId]
             );
 
@@ -996,7 +1048,7 @@ const rideController = {
                 min_wallet_balance: parseFloat(min_wallet_balance.toFixed(2)),
             };
 
-            res.json({ success: true, data: rows, summary, overdue_info });
+            res.json({ success: true, data: rows, summary, period, overdue_info });
         } catch (err) {
             console.error("Get Driver Earnings Error:", err);
             res.status(500).json({ success: false, message: "Error fetching earnings", error: err.message });
@@ -1071,7 +1123,12 @@ const rideController = {
                          LEFT JOIN drivers d ON r.Driver_ID_Fk = d.id
                          WHERE r.User_ID_Fk = ? AND (
                              r.Ride_Status IN ('Requested', 'Accepted', 'Arrived', 'Started')
-                             OR (r.Ride_Status = 'Completed' AND r.End_Time >= NOW() - INTERVAL 5 MINUTE)
+                             OR (r.Ride_Status = 'Completed' AND r.End_Time >= NOW() - INTERVAL 5 MINUTE
+                                 AND NOT EXISTS (
+                                     SELECT 1 FROM ride_reviews rr
+                                     WHERE rr.Ride_ID_Fk = r.Ride_ID_Pk
+                                       AND rr.Reviewer_ID_Fk = r.User_ID_Fk AND rr.Reviewer_Role = 'User'
+                                 ))
                              OR (r.Ride_Status = 'Cancelled' AND r.UpdatedAt >= NOW() - INTERVAL 5 MINUTE)
                          )
                          ORDER BY FIELD(r.Ride_Status, 'Started', 'Arrived', 'Accepted', 'Requested', 'Completed', 'Cancelled'), r.CreatedAt DESC LIMIT 1`,

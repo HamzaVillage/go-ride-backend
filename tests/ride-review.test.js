@@ -48,3 +48,29 @@ for (const body of [{ ride_id: null }, { rating: 'bad' }, { rating: '4' }, { rat
 test('failed average update rolls back review and returns a safe retry message', async () => {
     const f = await review({ failAverage: true }); assert.equal(f.res.statusCode, 500); assert.equal(f.rolledBack, true); assert.equal(f.committed, false); assert.equal(f.res.body.error, undefined);
 });
+
+test('rider recovery excludes completed rides already reviewed by that rider', async () => {
+    let recoveryQuery;
+    const conn = {
+        release() {},
+        async query(sql, params) {
+            if (sql.includes('SELECT id FROM drivers')) return [[]];
+            recoveryQuery = sql;
+            assert.deepEqual(Array.from(params), [20]);
+            return [[]];
+        },
+    };
+    const deps = {
+        '../db/Connect_Db': { getConnection: async () => conn }, '../socket/socketManager': {},
+        '../services/pushNotificationService': {}, '../utils/driverHelper': {}, crypto: require('node:crypto'),
+    };
+    const context = { module: { exports: {} }, console: { error() {} }, require: id => id in deps ? deps[id] : require(path.resolve(__dirname, '..', 'controller', id)) };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../controller/rideController.js'), 'utf8'), context);
+    const res = { json(value) { this.body = value; } };
+    await context.module.exports.getActiveRide({ user: { userId: 20, phone: '03000000000' } }, res);
+    assert.match(recoveryQuery, /NOT EXISTS\s*\(\s*SELECT 1 FROM ride_reviews rr/);
+    assert.match(recoveryQuery, /rr.Ride_ID_Fk = r.Ride_ID_Pk/);
+    assert.match(recoveryQuery, /rr.Reviewer_ID_Fk = r.User_ID_Fk AND rr.Reviewer_Role = 'User'/);
+    assert.match(recoveryQuery, /r.Ride_Status IN \('Requested', 'Accepted', 'Arrived', 'Started'\)/);
+    assert.equal(res.body.hasActiveRide, false);
+});

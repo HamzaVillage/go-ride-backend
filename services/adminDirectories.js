@@ -1,4 +1,5 @@
 const { pagination } = require('./adminDrivers');
+const { formatDriverCode, parseDriverId } = require('../utils/driverHelper');
 const fail = message => Object.assign(new Error(message), { status: 400 });
 function filters(query, fields, statuses, statusSql) {
     const paging = pagination(query);
@@ -29,7 +30,14 @@ async function readPage(pool, spec, options) {
 function createAdminDirectoriesService(pool) {
     return {
         rides(query = {}, franchiseId = null) {
-            const options = filters(query, ['CAST(r.Ride_ID_Pk AS CHAR)', 'u.User_Name', 'd.full_name', 'r.Pickup_Location', 'r.Drop_Location'], ['requested', 'accepted', 'arrived', 'started', 'completed', 'cancelled', 'rejected'], 'LOWER(r.Ride_Status)');
+            const driverCodeSearch = typeof query.q === 'string' && query.q.length <= 100 && /^GRD-\d+$/i.test(query.q.trim());
+            const options = filters(driverCodeSearch ? { ...query, q: '' } : query, ['CAST(r.Ride_ID_Pk AS CHAR)', 'u.User_Name', 'd.full_name', 'r.Pickup_Location', 'r.Drop_Location'], ['requested', 'accepted', 'arrived', 'started', 'completed', 'cancelled', 'rejected'], 'LOWER(r.Ride_Status)');
+            if (driverCodeSearch) {
+                const driverId = parseDriverId(query.q);
+                // Match the assigned driver exactly, across all result pages.
+                options.clauses.unshift('r.Driver_ID_Fk = ?');
+                options.params.unshift(Number.isSafeInteger(driverId) && driverId > 0 ? driverId : -1);
+            }
             if (franchiseId) { options.clauses.push('d.Franchiser_ID_FK = ?'); options.params.push(franchiseId); }
             return readPage(pool, {
                 key: 'rides', from: 'ride_history r LEFT JOIN users u ON u.User_ID_Pk = r.User_ID_Fk LEFT JOIN drivers d ON d.id = r.Driver_ID_Fk',
@@ -37,7 +45,7 @@ function createAdminDirectoriesService(pool) {
                     r.Pickup_Location AS pickup, r.Drop_Location AS destination, r.Fare AS fare, LOWER(r.Ride_Status) AS status,
                     r.Payment_Method AS payment_method, r.Vehicle_Type AS vehicle_type, UNIX_TIMESTAMP(r.Ride_Date) * 1000 AS ride_at`,
                 order: 'r.Ride_Date DESC, r.Ride_ID_Pk DESC',
-                normalize: row => ({ ...row, rider: row.rider || 'Unavailable rider', driver: row.driver || 'Not assigned', fare: Number(row.fare || 0), ride_at: row.ride_at == null ? null : Number(row.ride_at) }),
+                normalize: row => ({ ...row, driver_code: formatDriverCode(row.driver_id), rider: row.rider || 'Unavailable rider', driver: row.driver || 'Not assigned', fare: Number(row.fare || 0), ride_at: row.ride_at == null ? null : Number(row.ride_at) }),
             }, options);
         },
         riders(query = {}, franchiseId = null) {

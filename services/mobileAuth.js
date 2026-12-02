@@ -130,18 +130,17 @@ function createMobileAuth({ pool, sendOtp, signToken }) {
       if (!phone)
         throw fail(400, "Enter an 11-digit mobile number beginning with 03.");
       let payload = null;
+      let email = null;
       if (register) {
         const name =
           typeof body.full_name === "string" ? body.full_name.trim() : "";
-        const email = typeof body.email === "string" ? body.email.trim() : "";
-        if (
-          !name ||
-          name.length > 100 ||
-          !email ||
-          email.length > 100 ||
-          !/^\S+@\S+\.\S+$/.test(email)
-        )
-          throw fail(400, "Enter your name and a valid email address.");
+        if (body.email != null && typeof body.email !== "string")
+          throw fail(400, "Enter a valid email address.");
+        email = typeof body.email === "string" ? body.email.trim() || null : null;
+        if (!name || name.length > 100)
+          throw fail(400, "Enter your name (up to 100 characters).");
+        if (email && (email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+          throw fail(400, "Enter a valid email address.");
         const mode = body.signup_mode || "rider";
         if (!MODES.includes(mode)) throw fail(400, "Invalid app mode.");
         payload = JSON.stringify({ full_name: name, email, mode });
@@ -154,12 +153,14 @@ function createMobileAuth({ pool, sendOtp, signToken }) {
               409,
               "This phone already has an account. Please sign in."
             );
-          const [emails] = await c.query(
-            "SELECT User_ID_Pk FROM users WHERE Email=? LIMIT 1",
-            [body.email.trim()]
-          );
-          if (emails.length)
-            throw fail(409, "User already exists with this phone or email");
+          if (email) {
+            const [emails] = await c.query(
+              "SELECT User_ID_Pk FROM users WHERE Email=? LIMIT 1",
+              [email]
+            );
+            if (emails.length)
+              throw fail(409, "User already exists with this phone or email");
+          }
         } else allowed(u);
         const purpose = register ? "mobile_register" : "mobile_login";
         const [recent] = await c.query(
@@ -219,17 +220,20 @@ function createMobileAuth({ pool, sendOtp, signToken }) {
             );
           const data = JSON.parse(r.payload);
           mode = data.mode;
-          const [email] = await c.query(
-            "SELECT User_ID_Pk FROM users WHERE Email=? LIMIT 1",
-            [data.email]
-          );
-          if (email.length)
-            throw fail(409, "User already exists with this phone or email");
+          const signupEmail = typeof data.email === "string" ? data.email.trim() || null : null;
+          if (signupEmail) {
+            const [email] = await c.query(
+              "SELECT User_ID_Pk FROM users WHERE Email=? LIMIT 1",
+              [signupEmail]
+            );
+            if (email.length)
+              throw fail(409, "User already exists with this phone or email");
+          }
           const [created] = await c.query(
             "INSERT INTO users (User_Name,Email,Password,Mobile,Role,Unique_ID,last_active_mode) VALUES (?,?,NULL,?,?,?,?)",
             [
               data.full_name,
-              data.email,
+              signupEmail,
               phone,
               "rider",
               randomBytes(16).toString("hex"),
@@ -239,7 +243,7 @@ function createMobileAuth({ pool, sendOtp, signToken }) {
           u = {
             User_ID_Pk: created.insertId,
             User_Name: data.full_name,
-            Email: data.email,
+            Email: signupEmail,
             Mobile: phone,
             Role: "rider",
             last_active_mode: mode,

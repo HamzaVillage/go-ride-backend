@@ -40,6 +40,7 @@ function fixture({ enabled = true, conflict = false } = {}) {
         inserted = true;
         return [{ insertId: 9 }];
       }
+      if (sql.startsWith("UPDATE ride_history SET Search_Categories")) { assert.equal(active, true); return [{affectedRows: 1}]; }
       if (sql.includes("FROM ride_history r")) return [[{ Ride_ID_Pk: 9 }]];
       throw new Error(sql);
     },
@@ -67,6 +68,7 @@ function fixture({ enabled = true, conflict = false } = {}) {
     "../services/redisCache": {},
     crypto: require("crypto"),
     "../services/rideSearch": {},
+    "../services/rideCategoryModel": require("../services/rideCategoryModel"),
     "../services/driverDispatch": {
       validCoordinates: () => true,
       category: () => true,

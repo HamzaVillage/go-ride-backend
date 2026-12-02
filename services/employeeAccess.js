@@ -19,6 +19,7 @@ const SCREENS = Object.freeze([
   ],
   ["franchise_members", "Franchise Drivers & Riders", "/franchise-members"],
   ["offers", "Offers", "/offers"],
+  ["otp_codes", "OTP Code", "/otp-codes"],
 ]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
 // Public catalog codes supplied by the admin, independent of auto-increment IDs.
@@ -39,6 +40,7 @@ const NUMBERED_SCREENS = [
   "city_to_city_routes",
   "city_to_city_calculator",
   "franchise_members",
+  "otp_codes",
 ];
 const ACTIONS = ["can_view", "can_add", "can_edit", "can_delete"];
 function screenKey(value) {

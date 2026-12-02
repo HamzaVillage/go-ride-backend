@@ -13,11 +13,12 @@ async function request(query = { lat: 24.86, lng: 67 }, locations = []) {
         '../services/rideCompletionSettlement': require('../services/rideCompletionSettlement'),
         '../services/rideChatService': require('../services/rideChatService'),
         crypto: require('node:crypto'), '../services/rideSearch': {},
-        '../services/redisCache': { cache: { remember: async () => ['mini', 'bike'] } },
+        '../services/redisCache': { cache: { remember: async () => ['mini', 'ac', 'bike'] } },
+        '../services/rideCategoryModel': require('../services/rideCategoryModel'),
         '../services/driverDispatch': {
             ...require('../services/driverDispatch'),
             getSearchConfig: async () => ({ maxRadiusKm: 5 }),
-            nearbyDriverLocations: async (_io, _db, _lat, _lng, _radius, type) => locations.filter(p => p.vehicle_type === type),
+            nearbyDriverLocations: async (_io, _db, _lat, _lng, _radius, type) => locations.filter(p => require('../services/rideCategoryModel').driverRideCategories(p.vehicle_type).includes(type)),
         },
         '../db/Connect_Db': { getConnection() { connections++; throw new Error('Cache hit must not borrow MySQL connection'); } },
         '../socket/socketManager': { getIO: () => ({}) }, '../services/pushNotificationService': {}, '../utils/driverHelper': {},
@@ -48,6 +49,16 @@ test('map endpoint rejects invalid coordinates and can filter the selected categ
         { sessionId: 'bike', userId: 20, vehicle_type: 'bike', lat: 24.86, lng: 67 },
     ]);
     assert.deepEqual(Array.from(result.res.body.data, p => p.id), ['bike']);
+});
+
+test('map returns one actual AC vehicle with both service categories and Mini filter includes it', async () => {
+    const locations = [{driverId: 20, userId: 20, sessionId: 'ac-driver', vehicle_type: 'ac', lat: 24.86, lng: 67, updatedAt: Date.now()}];
+    const all = await request(undefined, locations);
+    assert.equal(all.res.body.data.length, 1);
+    assert.equal(all.res.body.data[0].vehicle_type, 'ac');
+    assert.deepEqual(Array.from(all.res.body.data[0].service_categories), ['ac', 'mini']);
+    const mini = await request({lat: 24.86, lng: 67, vehicle_type: 'mini'}, locations);
+    assert.equal(mini.res.body.data[0].id, 'ac-driver');
 });
 
 test('socket fallback excludes distant, stale, busy and duplicate driver sessions', async () => {

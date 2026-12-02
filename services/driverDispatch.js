@@ -1,12 +1,15 @@
 const { cache } = require('./redisCache');
 const { createHash } = require('node:crypto');
+const { rideCategories, categoryRide, driverRideCategories, eligibleDriverCategories, driverCategoryRide } = require('./rideCategoryModel');
+const { notifyRideRequests } = require('./rideRequestAlerts');
 function positiveSetting(name, fallback, max) {
     const value = Number(process.env[name]);
     return Number.isFinite(value) && value > 0 ? Math.min(value, max) : fallback;
 }
 
-const SEARCH_STAGE_SECONDS = 10;
-const SEARCH_STEP_KM = 1;
+const SEARCH_STAGE_SECONDS = 30;
+const SEARCH_STEP_KM = 5;
+const SEARCH_DURATION_SECONDS = 300;
 async function getSearchConfig(conn, { requireRideEnabled = false } = {}) {
     const rows = await cache.remember('search:config', 5, async () => {
         const [result] = await conn.query("SELECT dispatch_radius_km, dispatch_min_radius_km, ride_service FROM sysconfigsetup WHERE SCS_ID_Pk = 1 LIMIT 1");
@@ -23,21 +26,20 @@ async function getSearchConfig(conn, { requireRideEnabled = false } = {}) {
 async function getDispatchRadiusKm(conn) {
     return (await getSearchConfig(conn)).maxRadiusKm;
 }
-function getSearchDurationSeconds(config) {
-    const spanCents = Math.round(config.maxRadiusKm * 100) - Math.round(config.minRadiusKm * 100);
-    return (Math.ceil(spanCents / Math.round(config.stepKm * 100)) + 1) * config.stageSeconds;
-}
+function getSearchDurationSeconds() { return SEARCH_DURATION_SECONDS; }
 function getSearchState(ride, config) {
     const age = Math.max(0, Number(ride.Search_Age_Seconds));
     if (!Number.isFinite(age)) throw new Error('Ride search requires database search age.');
-    const duration = getSearchDurationSeconds(config);
-    const stages = duration / config.stageSeconds;
-    const stage = Math.min(stages - 1, Math.floor(age / config.stageSeconds));
+    const stage = age < SEARCH_STAGE_SECONDS ? 0 : age < SEARCH_STAGE_SECONDS * 2 ? 1 : 2;
+    const nextPrompt = Number(ride.Search_Next_Prompt_Seconds ?? SEARCH_DURATION_SECONDS);
+    if (!Number.isSafeInteger(nextPrompt) || nextPrompt < SEARCH_DURATION_SECONDS) throw new Error('Invalid search prompt deadline');
     return {
-        radius_km: Math.min(Math.round(config.maxRadiusKm * 100), Math.round(config.minRadiusKm * 100) + stage * Math.round(config.stepKm * 100)) / 100,
+        radius_km: stage === 0 ? config.minRadiusKm : stage === 1 ? Math.min(config.maxRadiusKm, config.minRadiusKm * 2) : config.maxRadiusKm,
         min_radius_km: config.minRadiusKm, max_radius_km: config.maxRadiusKm,
-        stage, remaining_seconds: Math.max(0, duration - age),
-        duration_seconds: duration, exhausted: age >= duration,
+        stage, remaining_seconds: Math.max(0, nextPrompt - age),
+        duration_seconds: SEARCH_DURATION_SECONDS, exhausted: false,
+        expansion_available: age >= nextPrompt, revision: Number(ride.Search_Revision || 0),
+        selected_categories: rideCategories(ride),
     };
 }
 const presenceTtlMs = positiveSetting('DRIVER_PRESENCE_TTL_SECONDS', 45, 300) * 1000;
@@ -56,7 +58,7 @@ function freshPresence(presence, now = Date.now()) {
         Number.isFinite(presence.updatedAt) && now >= presence.updatedAt && now - presence.updatedAt <= presenceTtlMs;
 }
 function matchesRide(presence, ride, radiusKm, now = Date.now()) {
-    return Number.isFinite(radiusKm) && radiusKm > 0 && freshPresence(presence, now) && category(presence.vehicle_type) === category(ride.Vehicle_Type) &&
+    return Number.isFinite(radiusKm) && radiusKm > 0 && freshPresence(presence, now) && !!driverCategoryRide(ride, presence.vehicle_type) &&
         String(presence.userId) !== String(ride.User_ID_Fk) &&
         validCoordinates(ride.Pickup_Lat, ride.Pickup_Lng) &&
         distanceKm(presence.lat, presence.lng, ride.Pickup_Lat, ride.Pickup_Lng) <= radiusKm;
@@ -72,26 +74,32 @@ async function getDriverPresence(io, driverId, userId) {
 async function getEligibleDriverIds(conn, ids, vehicleType) {
     const signature = createHash('sha256').update(JSON.stringify([category(vehicleType), [...ids].map(String).sort()])).digest('hex');
     return cache.remember(`eligibility:${signature}`, 5, async () => {
+        const types = eligibleDriverCategories(vehicleType);
+        const categoryFilter = types.length === 1 ? '= ?' : `IN (${types.map(() => '?').join(',')})`;
         const [drivers] = await conn.query(
             `SELECT d.id FROM drivers d
          WHERE d.id IN (${ids.map(() => '?').join(',')})
            AND LOWER(TRIM(d.status)) = 'active'
-           AND LOWER(TRIM(d.vehicle_type)) = ? AND d.Is_Available = 1
+           AND LOWER(TRIM(d.vehicle_type)) ${categoryFilter} AND d.Is_Available = 1
            AND NOT EXISTS (SELECT 1 FROM ride_history active
                WHERE active.Driver_ID_Fk = d.id AND active.Ride_Status IN ('Accepted','Arrived','Started','Ongoing'))`,
-            [...ids, category(vehicleType)]
+            [...ids, ...types]
         );
         return drivers.map(d => String(d.id));
     });
 }
 
 async function nearbyDriverLocations(io, conn, lat, lng, radiusKm, vehicleType) {
-    let locations = await cache.nearby(lat, lng, radiusKm, category(vehicleType));
-    if (locations === null) {
-        const sockets = await io.in(`vehicle:${category(vehicleType)}`).fetchSockets();
-        locations = sockets.map(s => ({ ...s.data?.driverPresence, sessionId: s.id }));
+    const locations = [];
+    for (const type of eligibleDriverCategories(vehicleType)) {
+        let points = await cache.nearby(lat, lng, radiusKm, type);
+        if (points === null) {
+            const sockets = await io.in(`vehicle:${type}`).fetchSockets();
+            points = sockets.map(s => ({ ...s.data?.driverPresence, sessionId: s.id }));
+        }
+        locations.push(...points);
     }
-    const candidates = locations.filter(p => freshPresence(p) && category(p.vehicle_type) === category(vehicleType) &&
+    const candidates = locations.filter(p => freshPresence(p) && driverRideCategories(p.vehicle_type).includes(category(vehicleType)) &&
         distanceKm(lat, lng, p.lat, p.lng) <= radiusKm);
     if (!candidates.length) return [];
     const eligible = new Set(await getEligibleDriverIds(conn, [...new Set(candidates.map(p => p.driverId))], vehicleType));
@@ -114,20 +122,42 @@ async function clearDriverPresence(io, driverId, userId) {
 
 // Connection presence is authoritative; DB flags alone cannot prove a live driver.
 // fetchSockets also works with a shared Socket.IO adapter when added later.
-async function dispatchRide(io, conn, ride, event, payload, config) {
+async function dispatchRide(io, conn, ride, event, payload, config, delivered = null, socketCache = null) {
     if (ride.Ride_Status !== 'Requested' || ride.Driver_ID_Fk != null) return 0;
     const search = getSearchState(ride, config || await getSearchConfig(conn));
-    if (search.exhausted) return 0;
-    const radiusKm = search.radius_km;
-    const sockets = await io.in(`vehicle:${category(ride.Vehicle_Type)}`).fetchSockets();
-    const candidates = sockets.filter(s => matchesRide(s.data?.driverPresence, ride, radiusKm));
-    if (!candidates.length) return 0;
-    const ids = [...new Set(candidates.map(s => s.data.driverPresence.driverId))];
-    const eligibleIds = await getEligibleDriverIds(conn, ids, ride.Vehicle_Type);
-    const eligible = new Set(eligibleIds);
-    const targets = candidates.filter(s => eligible.has(String(s.data.driverPresence.driverId)) && matchesRide(s.data.driverPresence, ride, radiusKm));
-    if (targets.length) io.to(targets.map(s => s.id)).emit(event, payload);
-    return targets.length;
+    const sources = socketCache || new Map();
+    let count = 0;
+    for (const selected of rideCategories(ride)) {
+        const offeredRide = categoryRide(ride, selected.vehicle_type);
+        const socketsById = new Map();
+        for (const type of eligibleDriverCategories(selected.vehicle_type)) {
+            let entries = sources.get(type);
+            if (!entries) {
+                entries = await io.in(`vehicle:${type}`).fetchSockets();
+                sources.set(type, entries);
+            }
+            for (const socket of entries) socketsById.set(socket.id, socket);
+        }
+        const candidates = [...socketsById.values()].filter(s => matchesRide(s.data?.driverPresence, offeredRide, search.radius_km) &&
+            category(driverCategoryRide(ride, s.data.driverPresence.vehicle_type)?.Vehicle_Type) === selected.vehicle_type);
+        if (!candidates.length) continue;
+        const ids = [...new Set(candidates.map(s => s.data.driverPresence.driverId))];
+        const eligible = new Set(await getEligibleDriverIds(conn, ids, selected.vehicle_type));
+        if (event === 'new_ride_request' || event === 'fare_updated') {
+            const pushTargets = candidates.filter(s => eligible.has(String(s.data.driverPresence.driverId)) &&
+                matchesRide(s.data.driverPresence, offeredRide, search.radius_km));
+            await notifyRideRequests(conn, offeredRide, pushTargets.map(s => s.data.driverPresence.driverId));
+        }
+        const deliveryKey = socket => `${socket.id}:${selected.vehicle_type}:${selected.fare}:${selected.customer_payable}`;
+        const targets = candidates.filter(s => eligible.has(String(s.data.driverPresence.driverId)) &&
+            matchesRide(s.data.driverPresence, offeredRide, search.radius_km) && !delivered?.has(deliveryKey(s)));
+        if (targets.length) {
+            io.to(targets.map(s => s.id)).emit(event, {...payload, new_fare: event === 'fare_updated' ? selected.fare : undefined, ride: offeredRide});
+            for (const socket of targets) delivered?.add(deliveryKey(socket));
+            count += targets.length;
+        }
+    }
+    return count;
 }
 
 module.exports = { getSearchConfig, getSearchState, getSearchDurationSeconds, SEARCH_STAGE_SECONDS, SEARCH_STEP_KM, getDispatchRadiusKm, presenceTtlMs, category, validCoordinates, distanceKm, freshPresence, matchesRide, getDriverPresence, dispatchRide, nearbyDriverLocations, clearDriverPresence };

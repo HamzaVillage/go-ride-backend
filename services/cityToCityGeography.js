@@ -25,9 +25,15 @@ function createGeography(pool){
   },
   async route(from,to){
    from=coordinate(from);to=coordinate(to);
-   const {data}=await axios.get('https://maps.googleapis.com/maps/api/directions/json',{params:{origin:`${from.latitude},${from.longitude}`,destination:`${to.latitude},${to.longitude}`,key:key()},timeout:15000});
-   const leg=data.routes?.[0]?.legs?.[0];if(data.status!=='OK'||!leg)throw fail(503,'Unable to calculate the city-to-city route.');
-   return {km:leg.distance.value/1000,minutes:Math.ceil(leg.duration.value/60)};
+   const waypoint=point=>({location:{latLng:point}});
+   const {data}=await axios.post('https://routes.googleapis.com/directions/v2:computeRoutes',{
+    origin:waypoint(from),destination:waypoint(to),travelMode:'DRIVE',routingPreference:'TRAFFIC_UNAWARE',computeAlternativeRoutes:false,
+   },{headers:{'X-Goog-Api-Key':key(),'X-Goog-FieldMask':'routes.distanceMeters,routes.duration'},timeout:15000});
+   const route=data.routes?.[0];
+   if(!Number.isFinite(route?.distanceMeters)||route.distanceMeters<0||typeof route.duration!=='string'||!/^\d+(?:\.\d+)?s$/.test(route.duration))throw fail(503,'Unable to calculate the city-to-city route.');
+   const seconds=Number(route.duration.slice(0,-1));
+   if(!Number.isFinite(seconds))throw fail(503,'Unable to calculate the city-to-city route.');
+   return {km:route.distanceMeters/1000,minutes:Math.ceil(seconds/60)};
   }
  };
 }

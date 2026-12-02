@@ -17,7 +17,38 @@ router.post('/offers/quote', authMiddleware, async (req,res) => { let c;try { co
 
 // Post a new ride (User)
 router.post('/create', authMiddleware, rideController.createRide);
-router.get('/search/:rideId', authMiddleware, rideController.getSearchStatus);
+const noSearchCache = (req, res, next) => { res.set('Cache-Control', 'no-store, private'); next(); };
+router.get('/search/:rideId', authMiddleware, noSearchCache, rideController.getSearchStatus);
+
+const {createRideCategoryService} = require('../services/rideCategories');
+const {getIO: searchIO} = require('../socket/socketManager');
+const {dispatchRide: dispatchSearch} = require('../services/driverDispatch');
+const categorySearch = createRideCategoryService({pool: require('../db/Connect_Db')});
+const categoryAction = action => async (req, res) => {
+    try { res.set('Cache-Control', 'no-store, private'); res.json({success: true, data: await action(req)}); }
+    catch (error) {
+        if (!error.status) console.error('Ride category action failed:', error.code || 'INTERNAL_ERROR');
+        res.status(error.status || 503).json({success: false, message: error.status ? error.message : 'Unable to update the search. Please try again.'});
+    }
+};
+router.get('/search/:rideId/categories', authMiddleware, categoryAction(req => categorySearch.list(req.user.userId, req.params.rideId)));
+router.post('/search/:rideId/categories', authMiddleware, categoryAction(async req => {
+    const result = await categorySearch.add(req.user.userId, req.params.rideId, req.body?.quote);
+    if (!result.already_added) {
+        let conn;
+        try {
+            conn = await require('../db/Connect_Db').getConnection();
+            await dispatchSearch(searchIO(), conn, result.ride, 'new_ride_request', {ride_id: result.ride.Ride_ID_Pk});
+        } catch (error) { console.error('Added category dispatch deferred to worker:', error.code || 'DISPATCH_ERROR'); }
+        finally { conn?.release(); }
+    }
+    return {already_added: result.already_added};
+}));
+router.post('/search/:rideId/continue', authMiddleware, categoryAction(async req => {
+    await categorySearch.continue(req.user.userId, req.params.rideId, req.body?.revision);
+    return {continued: true};
+}));
+
 
 // Get nearby rides (Driver)
 router.get('/nearby-drivers', authMiddleware, rideController.getNearbyDrivers);

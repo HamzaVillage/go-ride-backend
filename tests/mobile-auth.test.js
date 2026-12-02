@@ -34,6 +34,7 @@ function fixture({
     rollbacks: 0,
     clockRecent: false,
     failInsert: false,
+    emailTaken: false,
   };
   const conn = {
     async beginTransaction() {},
@@ -54,7 +55,7 @@ function fixture({
             ? [state.users[0], { ...state.users[0], User_ID_Pk: 55 }]
             : state.users,
         ];
-      if (sql.includes("FROM users WHERE Email")) return [[]];
+      if (sql.includes("FROM users WHERE Email")) return [state.emailTaken ? [{ User_ID_Pk: 99 }] : []];
       if (sql.includes("FROM drivers"))
         return [
           driver ? [{ id: 25, User_ID_FK: 42, status, full_name: "Ali" }] : [],
@@ -273,4 +274,37 @@ test("unexpired hashed mobile OTPs remain valid during deployment", async () => 
   await f.service.send({ phone: "03001234567" });
   f.state.otp.otp_hash = hash("123456");
   assert.equal((await f.verify()).user.id, 42);
+});
+
+
+test("signup without email completes OTP verification in every signup mode", async () => {
+  for (const mode of ["rider", "driver", "city_to_city_driver"]) {
+    for (const email of [undefined, null, "", "   "]) {
+      const f = fixture({ existing: false });
+      await f.service.send({ phone: "03001234567", full_name: "Ali", email, signup_mode: mode }, true);
+      assert.equal(JSON.parse(f.state.otp.payload).email, null);
+      const result = await f.verify();
+      assert.equal(result.active_mode, mode);
+      assert.equal(f.state.users[0].Email, null);
+      assert.equal(f.state.queries.some(q => q.sql.includes("FROM users WHERE Email")), false);
+    }
+  }
+});
+
+test("provided email is trimmed, validated, and checked for duplicates before sending and verifying OTP", async () => {
+  for (const email of ["invalid", "a@@b.com", "a b@example.com", "a@b", 123, {}, "a".repeat(101) + "@example.com"]) {
+    const f = fixture({ existing: false });
+    await assert.rejects(f.service.send({ phone: "03001234567", full_name: "Ali", email }, true), { status: 400 });
+    assert.equal(f.state.sent, 0);
+  }
+  const f = fixture({ existing: false });
+  await f.service.send({ phone: "03001234567", full_name: "Ali", email: " ali@example.com " }, true);
+  assert.equal(JSON.parse(f.state.otp.payload).email, "ali@example.com");
+  f.state.emailTaken = true;
+  await assert.rejects(f.verify(), { status: 409 });
+  assert.equal(f.state.users.length, 0);
+  const duplicate = fixture({ existing: false });
+  duplicate.state.emailTaken = true;
+  await assert.rejects(duplicate.service.send({ phone: "03001234567", full_name: "Ali", email: "ali@example.com" }, true), { status: 409 });
+  assert.equal(duplicate.state.sent, 0);
 });

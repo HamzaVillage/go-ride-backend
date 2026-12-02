@@ -123,7 +123,7 @@ test('HTTP permission guards reject unassigned screens before listing data or ac
     const server = app.listen(0, '127.0.0.1'); t.after(() => new Promise(resolve => server.close(resolve))); await once(server, 'listening');
     const origin = `http://127.0.0.1:${server.address().port}`; const token = jwt.sign({ employeeId: 9, auth_type: 'staff', role: 'employee' }, process.env.JWT_SECRET, { expiresIn: '1h' });
     const headers = { Authorization: `Bearer ${token}` };
-    for (const [path, method] of [['/admin/employees', 'GET'], ['/admin/employees/catalog', 'GET'], ['/admin/employees/12/documents/cnic_front', 'POST'], ['/admin/overview', 'GET']]) {
+    for (const [path, method] of [['/admin/employees', 'GET'], ['/admin/employees/catalog', 'GET'], ['/admin/employees/12/documents/cnic_front', 'POST'], ['/admin/overview', 'GET'], ['/admin/otp-codes', 'GET']]) {
         const response = await fetch(origin + path, { method, headers }); assert.equal(response.status, 403); await response.json();
     }
     const allowed = await fetch(origin + '/admin/me', { headers }); assert.deepEqual((await allowed.json()).data.functions, ['drivers', 'support']);

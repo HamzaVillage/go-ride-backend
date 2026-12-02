@@ -31,6 +31,12 @@ module.exports = function createMobileAuthRouter(pool) {
       return jwt.sign(claims, process.env.JWT_SECRET, { expiresIn: "30d" });
     },
   });
+  const refreshSessions = require('../services/mobileRefreshSessions').createMobileRefreshSessions({pool,issueSession:async(userId,mode)=>{
+    try{return await service.session(userId,mode);}catch(error){
+      if(error.status===404||error.account_deleted){error.status=401;error.code='REFRESH_INVALID';}
+      throw error;
+    }
+  }});
   const handle = (action) => async (req, res) => {
     try {
       res.set("Cache-Control", "no-store, private");
@@ -47,6 +53,7 @@ module.exports = function createMobileAuthRouter(pool) {
           ? e.message
           : "Unable to complete sign-in. Please try again.",
         account_deleted: e.account_deleted || undefined,
+        code: e.status ? e.code : undefined,
       });
     }
   };
@@ -60,8 +67,15 @@ module.exports = function createMobileAuthRouter(pool) {
   );
   router.post(
     "/mobile-verify-otp",
-    handle((req) => service.verify(req.body))
+    handle(async(req) => {const result=await service.verify(req.body);return {...result,...await refreshSessions.create(result.user.id,result.active_mode)};})
   );
+  router.post('/mobile-refresh', handle(req=>refreshSessions.refresh(req.body?.refresh_token,req.body?.mode)));
+  router.post('/mobile-logout', handle(async req=>{await refreshSessions.revoke(req.body?.refresh_token);return {message:'Signed out.'};}));
+  router.post('/mobile-session',auth,handle(async req=>{
+    const identity=await resolveCityToCityIdentity(pool,req.user);
+    const result=await service.session(identity.userId,req.body?.mode);
+    return {token:result.token,...await refreshSessions.create(identity.userId,result.active_mode)};
+  }));
   router.post(
     "/mobile-mode",
     auth,

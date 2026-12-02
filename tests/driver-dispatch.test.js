@@ -40,16 +40,17 @@ test('dispatch targets only nearby eligible sockets, never the whole vehicle roo
     ];
     const emitted = [];
     const io = {
-        in(room) { assert.equal(room, 'vehicle:mini'); return { fetchSockets: async () => sockets }; },
+        in(room) { assert.ok(['vehicle:mini', 'vehicle:ac'].includes(room)); return { fetchSockets: async () => room === 'vehicle:mini' ? sockets : [] }; },
         to(ids) { emitted.push(ids); return { emit(event) { assert.equal(event, 'new_ride_request'); } }; },
     };
     const conn = { async query(sql, params) {
+        if (sql.startsWith('SELECT id, fcm_token')) return [[]];
         if (sql.includes('FROM sysconfigsetup')) return [[{ dispatch_radius_km: 5, dispatch_min_radius_km: 1 }]];
         assert.match(sql, /LOWER\(TRIM\(d.status\)\) = 'active'/);
         assert.match(sql, /d.Is_Available = 1/);
         assert.match(sql, /NOT EXISTS/);
         assert.doesNotMatch(sql, /overdue_since/);
-        assert.deepEqual(params, [10, 20, 'mini']);
+        assert.deepEqual(params, [10, 20, 'mini', 'ac']);
         return [[{ id: 10 }]];
     } };
     assert.equal(await dispatchRide(io, conn, ride(), 'new_ride_request', {}), 1);
@@ -100,4 +101,32 @@ test('invalid/missing database radius fails rather than silently using another d
         await assert.rejects(getDispatchRadiusKm({ query: async () => [[{ dispatch_radius_km: value, dispatch_min_radius_km: 1 }]] }), /Configure positive/);
     }
     await assert.rejects(getDispatchRadiusKm({ query: async () => [[]] }), /Configure positive/);
+});
+
+const {snapshotRide} = require('../services/rideCategoryModel');
+test('multi-category dispatch sends each driver only the confirmed fare for their own category', async () => {
+    const selected = [snapshotRide({Vehicle_Type:'Mini',Fare:400,Customer_Payable:400}),snapshotRide({Vehicle_Type:'AC',Fare:740,Customer_Payable:660,Rider_Discount:80})];
+    const rooms = [], events = [];
+    const io = {in(room) {rooms.push(room);const type=room.split(':')[1];return {fetchSockets:async()=>[
+        {id:type,data:{driverPresence:presence({driverId:type==='mini'?11:22,userId:11,vehicle_type:type})}},
+    ]};},to(ids){return {emit(event,payload){events.push({ids,event,payload});}};}};
+    const conn = {query:async(sql,args)=>[[{id:args[0]}]]};
+    await dispatchRide(io,conn,{...ride(),Search_Age_Seconds:600,Search_Categories:JSON.stringify(selected)},'new_ride_request',{}, {minRadiusKm:5,maxRadiusKm:12});
+    assert.deepEqual(rooms,['vehicle:mini','vehicle:ac']);
+    assert.equal(events[0].payload.ride.Fare,400);
+    assert.equal(events[1].payload.ride.Fare,740); assert.equal(events[1].payload.ride.Customer_Payable,660);
+    assert.equal(events[1].payload.ride.Vehicle_Type,'AC');
+});
+test('worker ledger suppresses repeat alerts while newly online drivers still receive the request', async () => {
+    const sockets=[{id:'first',data:{driverPresence:presence()}}];
+    const events=[];
+    const io={in:()=>({fetchSockets:async()=>sockets}),to:ids=>({emit:()=>events.push(ids)})};
+    const conn={query:async(sql,args)=>[args.slice(0,-1).map(id=>({id}))]};
+    const delivered=new Set(), request={...ride(),Fare:400};
+    const config={minRadiusKm:5,maxRadiusKm:12};
+    assert.equal(await dispatchRide(io,conn,request,'new_ride_request',{},config,delivered),1);
+    assert.equal(await dispatchRide(io,conn,request,'new_ride_request',{},config,delivered),0);
+    sockets.push({id:'new-online',data:{driverPresence:presence({driverId:20,userId:20})}});
+    assert.equal(await dispatchRide(io,conn,request,'new_ride_request',{},config,delivered),1);
+    assert.deepEqual(events,[['first'],['new-online']]);
 });

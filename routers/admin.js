@@ -1,4 +1,5 @@
 const { createAdminOffers } = require('../services/adminOffers');
+const { createAdminOtpCodes } = require('../services/adminOtpCodes');
 const { createDriverRegistrationRouter } = require('./adminDriverRegistration');
 const express = require('express');
 const { createSettingsRouter } = require('./adminSettings');
@@ -17,6 +18,7 @@ const { createAdminOverviewService } = require('../services/adminOverview');
 function createAdminRouter(pool, { backup } = {}) {
     const router = express.Router(); const service = createAdminDriversService(pool);
     const offers = createAdminOffers(pool);
+    const otpCodes = createAdminOtpCodes(pool);
     const overview = createAdminOverviewService(pool);
     const directories = createAdminDirectoriesService(pool);
     const franchises = createAdminFranchisesService(pool);
@@ -33,10 +35,11 @@ function createAdminRouter(pool, { backup } = {}) {
     router.get('/me', createAccessMiddleware(pool), respond(req => req.access));
     router.use('/employees', createAccessMiddleware(pool, 'employees'), createEmployeeRouter(pool));
     router.use((req, res, next) => {
-        const screen = { 'city-to-city-drivers': 'city_to_city_drivers', 'city-to-city-fares': 'city_to_city_fares', 'city-to-city-routes': 'city_to_city_routes', 'city-to-city-calculator': 'city_to_city_calculator', 'franchise-members': 'franchise_members', offers: 'offers', drivers: 'drivers', overview: 'overview', rides: 'rides', riders: 'riders', franchises: 'franchises', support: 'support', settings: 'settings' }[req.path.split('/')[1]];
+        const screen = { 'otp-codes': 'otp_codes', 'city-to-city-drivers': 'city_to_city_drivers', 'city-to-city-fares': 'city_to_city_fares', 'city-to-city-routes': 'city_to_city_routes', 'city-to-city-calculator': 'city_to_city_calculator', 'franchise-members': 'franchise_members', offers: 'offers', drivers: 'drivers', overview: 'overview', rides: 'rides', riders: 'riders', franchises: 'franchises', support: 'support', settings: 'settings' }[req.path.split('/')[1]];
         if (!screen) return res.status(404).json({ success: false, message: 'Unknown admin endpoint.' });
         return createAccessMiddleware(pool, screen)(req, res, next);
     });
+    router.get('/otp-codes', respond(req => otpCodes.list(req.user.employeeId, req.query)));
     router.get('/offers', respond(req => offers.list(req.user.employeeId)));
     router.post('/offers', respond(req => offers.save(req.user.employeeId,null,req.body)));
     router.patch('/offers/:id', respond(req => offers.save(req.user.employeeId,req.params.id,req.body)));

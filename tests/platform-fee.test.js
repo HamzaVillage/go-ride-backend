@@ -25,7 +25,10 @@ test('invalid modes, negative fees, percentages above 100 and fee exceeding fare
 });
 async function book(config,total) {
     const writes=[];
-    const conn={release(){},async query(sql,args){
+    const conn={release(){},async beginTransaction(){},async commit(){},async rollback(){},async query(sql,args){
+        if(sql.startsWith('SET TRANSACTION'))return [{}];
+        if(sql.includes('FROM users'))return [[{User_ID_Pk:99}]];
+        if(sql.startsWith('UPDATE ride_history SET Search_Categories'))return [{affectedRows:1}];
         if(sql.includes('FROM vehicle_fare_rate'))return [[config]];
         if(sql.startsWith('INSERT INTO ride_history')){writes.push(args);return [{insertId:1}];}
         if(sql.includes('FROM ride_history'))return [[]];
@@ -35,6 +38,7 @@ async function book(config,total) {
         '../services/offers': require('../services/offers'),
         '../services/platformFee':require('../services/platformFee'),
         '../services/rideCompletionSettlement':{},'../services/rideChatService':{},'../services/redisCache':{},'../services/rideSearch':{},
+        '../services/rideCategoryModel': require('../services/rideCategoryModel'),
         '../services/driverDispatch':{validCoordinates:()=>true,category:()=>true,getSearchConfig:async()=>({}),dispatchRide:async()=>{}},
         '../db/Connect_Db':{getConnection:async()=>conn},'../socket/socketManager':{getIO:()=>({})},'../services/pushNotificationService':{},'../utils/driverHelper':{},crypto:require('node:crypto'),
     };
