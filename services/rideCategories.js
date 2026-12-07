@@ -163,11 +163,6 @@ function createRideCategoryService({
                     ride,
                     await getSearchConfig(conn)
                 );
-                if (!search.expansion_available)
-                    throw fail(
-                        409,
-                        'You can add another category after this search cycle.'
-                    );
                 const selected = rideCategories(ride);
                 if (selected.length >= 100)
                     return {
@@ -295,12 +290,7 @@ function createRideCategoryService({
                         409,
                         'All supported search categories have already been selected.'
                     );
-                const search = getSearchState(
-                    ride,
-                    await getSearchConfig(conn)
-                );
                 if (
-                    !search.expansion_available ||
                     Number(ride.Search_Revision || 0) !== quote.revision
                 )
                     throw fail(

@@ -245,9 +245,9 @@ test('category quotes cannot be forged, replayed on another rider/ride, or silen
     f.state.now += 120001;
     await assert.rejects(f.service.add(99, 1, quote), { status: 409 });
 });
-test('five-minute and ownership gates are enforced on the server', async () => {
+test('category options are available immediately while ownership and acceptance gates stay enforced', async () => {
     const f = fixture({ age: 299 });
-    await assert.rejects(f.service.list(99, 1), { status: 409 });
+    assert.equal((await f.service.list(99, 1)).categories.length, 2);
     f.state.ride.Search_Age_Seconds = 300;
     await assert.rejects(f.service.list(100, 1), { status: 404 });
     const quote = (await f.service.list(99, 1)).categories[0].quote;
@@ -311,4 +311,18 @@ test('invalid stored discounts and fees cannot be projected into driver offers',
                 ),
             /Invalid stored category fare/
         );
+});
+
+
+test('both remaining car categories can be added immediately while preserving the original search', async () => {
+ const f=fixture({age:0});
+ const first=await f.service.list(99,1);
+ await f.service.add(99,1,first.categories[0].quote);
+ const second=await f.service.list(99,1);
+ assert.equal(second.categories.length,1);
+ await f.service.add(99,1,second.categories[0].quote);
+ assert.equal(rideCategories(f.state.ride).length,3);
+ assert.equal(f.state.ride.Ride_Status,'Requested');
+ assert.equal(f.state.ride.Ride_ID_Pk,1);
+ assert.equal(rideCategories(f.state.ride)[0].fare,400);
 });
