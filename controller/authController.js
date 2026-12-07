@@ -2,34 +2,12 @@ const pool = require('../db/Connect_Db');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const axios = require('axios');
-const FormData = require('form-data');
+const { sendOtp: sendSMS } = require('../services/otpDelivery');
 const {USER_PHONE_SQL,phoneArgs,acquirePhoneLock,releasePhoneLock}=require('../services/appUserIdentity');
 const { formatDriverCode } = require('../utils/driverHelper');
 
 const REVIEW_NUMBERS = ['03112032255', '03112032256'];
 const STATIC_OTP = '123456';
-
-const sendSMS = async (mobile) => {
-    try {
-        const form = new FormData();
-        form.append('mobile', mobile);
-
-        const response = await axios.post('https://nexuscodelab.com/calling/send_otp.php', form, {
-            headers: {
-                ...form.getHeaders()
-            }
-        });
-
-        if (response.data && response.data.sent && response.data.opt) {
-            return response.data.opt.toString();
-        }
-        throw new Error("Failed to send SMS via external API");
-    } catch (error) {
-        console.error("SMS API Error:", error.message);
-        throw error;
-    }
-};
 
 const cleanupOTPs = async (pool) => {
     let conn;

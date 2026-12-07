@@ -3,8 +3,7 @@ const multer = require('multer');
 const fs = require('node:fs/promises');
 const rateLimit = require('express-rate-limit');
 const jwt = require('jsonwebtoken');
-const axios = require('axios');
-const FormData = require('form-data');
+const { sendOtp } = require('../services/otpDelivery');
 const auth = require('../utils/authMiddleware');
 const { createCityToCityDrivers, DOCUMENT_TYPES, fail } = require('../services/cityToCityDrivers');
 const { createCityToCityAuth } = require('../services/cityToCityAuth');
@@ -20,12 +19,7 @@ function createCityToCityRouter(pool) {
     const sendError = (res, error) => { if (!error.status) console.error('City-to-city request failed:', error.code || 'INTERNAL_ERROR'); res.status(error.status || 500).json({ success: false, code: error.status ? error.code : undefined, message: error.status ? error.message : 'Unable to complete this city-to-city request.' }); };
     const respond = action => async (req, res) => { try { res.json({ success: true, data: await action(req) }); } catch (error) { sendError(res, error); } };
     const login = createCityToCityAuth({ pool,
-        sendOtp: async phone => {
-            const form = new FormData(); form.append('mobile', phone);
-            const response = await axios.post('https://nexuscodelab.com/calling/send_otp.php', form, { headers: form.getHeaders(), timeout: 10000 });
-            if (!response.data?.sent || !response.data?.opt) throw fail(502, 'Unable to send verification code.');
-            return response.data.opt;
-        },
+        sendOtp,
         signToken: claims => { if (!process.env.JWT_SECRET) throw fail(503, 'Sign-in is temporarily unavailable.'); return jwt.sign(claims, process.env.JWT_SECRET, { expiresIn: '30d' }); },
     });
     router.use((_req, res, next) => { res.set('Cache-Control', 'no-store, private'); next(); });

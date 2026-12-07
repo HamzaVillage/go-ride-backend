@@ -562,13 +562,8 @@ test("public rider quote verifies the route server-side and ignores a client-sup
     if (previous === undefined) delete process.env.GOOGLE_MAPS_API_KEY;
     else process.env.GOOGLE_MAPS_API_KEY = previous;
   });
-  t.mock.method(axios, "get", async () => ({
-    data: {
-      status: "OK",
-      routes: [
-        { legs: [{ distance: { value: 2000 }, duration: { value: 600 } }] },
-      ],
-    },
+  t.mock.method(axios, "post", async () => ({
+    data: { routes: [{ distanceMeters: 2000, duration: "600s" }] },
   }));
   const f = fixture();
   const quote = await offers.riderQuote(f.connection(), 42, 9000, {
@@ -591,8 +586,8 @@ test("unverifiable routes fail closed instead of granting an unchecked subsidy",
     if (previous === undefined) delete process.env.GOOGLE_MAPS_API_KEY;
     else process.env.GOOGLE_MAPS_API_KEY = previous;
   });
-  t.mock.method(axios, "get", async () => ({
-    data: { status: "ZERO_RESULTS" },
+  t.mock.method(axios, "post", async () => ({
+    data: { routes: [] },
   }));
   const f = fixture();
   await assert.rejects(

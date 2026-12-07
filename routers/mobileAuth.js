@@ -1,7 +1,6 @@
 const express = require("express"),
-  jwt = require("jsonwebtoken"),
-  axios = require("axios"),
-  FormData = require("form-data");
+  jwt = require("jsonwebtoken");
+const { sendOtp } = require("../services/otpDelivery");
 const auth = require("../utils/authMiddleware");
 const { resolveCityToCityIdentity } = require("../services/cityToCityIdentity");
 const { createMobileAuth } = require("../services/mobileAuth");
@@ -13,18 +12,7 @@ module.exports = function createMobileAuthRouter(pool) {
   const router = express.Router();
   const service = createMobileAuth({
     pool,
-    sendOtp: async (phone) => {
-      const form = new FormData();
-      form.append("mobile", phone);
-      const response = await axios.post(
-        "https://nexuscodelab.com/calling/send_otp.php",
-        form,
-        { headers: form.getHeaders(), timeout: 10000 }
-      );
-      if (!response.data?.sent || !response.data?.opt)
-        throw fail(502, "Unable to send verification code.");
-      return response.data.opt;
-    },
+    sendOtp,
     signToken: (claims) => {
       if (!process.env.JWT_SECRET)
         throw fail(503, "Sign-in is temporarily unavailable.");
