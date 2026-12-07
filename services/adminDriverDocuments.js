@@ -12,28 +12,66 @@ function detectFile(buffer){
     throw fail(415,'Use a JPEG, PNG, WebP, AVIF image, or PDF document.');
 }
 const inside=(root,file)=>file.startsWith(`${path.resolve(root)}${path.sep}`);
-function roots(){return {publicRoot:path.resolve(process.env.UPLOAD_DIR||path.join(__dirname,'../uploads')),privateRoot:path.resolve(process.env.ADMIN_DRIVER_DOCUMENT_DIR||path.join(__dirname,'../private_uploads/driver-documents')),base:new URL((process.env.BASE_UPLOAD_URL||'https://kinetworksportal.com/uploads/').replace(/\/?$/,'/'))};}
+function roots(){
+    let legacy=[],fallbackRoots=[];
+    try {
+        legacy=JSON.parse(process.env.DOCUMENT_LEGACY_LOCATIONS||'[]').map(item=>({base:new URL(item.baseUrl),root:path.resolve(item.root)}));
+        fallbackRoots=JSON.parse(process.env.DOCUMENT_FALLBACK_ROOTS||'[]').map(root=>path.resolve(root));
+    } catch {throw fail(503,'Document storage configuration is invalid.');}
+    return {publicRoot:path.resolve(process.env.UPLOAD_DIR||path.join(__dirname,'../uploads')),privateRoot:path.resolve(process.env.ADMIN_DRIVER_DOCUMENT_DIR||path.join(__dirname,'../private_uploads/driver-documents')),base:new URL((process.env.BASE_UPLOAD_URL||'https://kinetworksportal.com/uploads/').replace(/\/?$/,'/')),legacy,fallbackRoots};
+}
 async function readBoundedFile(file){const handle=await fs.open(file,'r');try{const stat=await handle.stat();if(!stat.isFile()||stat.size>MAX_BYTES)throw fail(413,'Document is too large to preview.');return await handle.readFile();}finally{await handle.close();}}
-async function readDocument(source,{fetchImpl=fetch,locations=roots()}={}){
-    let local,remote;
-    if(source.startsWith('admin-private:')){
-        const name=source.slice('admin-private:'.length);if(!/^[a-f0-9-]+\.(png|jpg|webp|avif|pdf)$/.test(name))throw fail(404,'Document is unavailable.');local=path.resolve(locations.privateRoot,name);
-    }else{
-        let relative;
-        if(/^https?:\/\//i.test(source)){
-            const url=new URL(source);const basePath=decodeURIComponent(locations.base.pathname);
-            const pathname=decodeURIComponent(url.pathname);
-            if(url.origin!==locations.base.origin||url.username||url.password||!pathname.startsWith(basePath)||pathname.includes('\\'))throw fail(403,'This document location is not permitted.');
-            relative=pathname.slice(basePath.length);remote=url;
-        }else if(path.isAbsolute(source)&&inside(locations.publicRoot,path.resolve(source))){local=path.resolve(source);}
-        else{relative=source.replace(/^\/?uploads\//,'');}
-        if(relative!==undefined){if(relative.split(/[\\/]/).some(part=>part==='..'||part==='.')||relative.includes('\0'))throw fail(404,'Document is unavailable.');local=path.resolve(locations.publicRoot,relative);if(!inside(locations.publicRoot,local))throw fail(404,'Document is unavailable.');remote=remote||new URL(relative.split('/').map(encodeURIComponent).join('/'),locations.base);}
+function documentLocation(source,locations){
+    const publicLocation={base:locations.base,root:locations.publicRoot,current:true};
+    const mappings=[publicLocation,...(locations.legacy||[])];
+    const safeRelative=relative=>{
+        if(!relative||relative.split(/[\\/]/).some(part=>part==='..'||part==='.')||relative.includes('\0'))throw fail(404,'Document is unavailable.');
+        return relative;
+    };
+    function fromUrl(value,unwrap=true){
+        let url,pathname;
+        try{url=new URL(value);pathname=decodeURIComponent(url.pathname);}catch{throw fail(404,'Document is unavailable.');}
+        if(url.username||url.password||pathname.includes('\\'))throw fail(403,'This document location is not permitted.');
+        // Prefer the most specific configured path. Legacy URLs are aliases for
+        // local migrated files, never permission to fetch the old remote host.
+        const mapping=mappings.filter(item=>url.origin===item.base.origin&&pathname.startsWith(decodeURIComponent(item.base.pathname).replace(/\/?$/,'/')))
+            .sort((a,b)=>b.base.pathname.length-a.base.pathname.length)[0];
+        if(!mapping)throw fail(403,'This document location is not permitted.');
+        const basePath=decodeURIComponent(mapping.base.pathname).replace(/\/?$/,'/');
+        const relative=pathname.slice(basePath.length);
+        // Older PHP profiles occasionally prefixed an already-complete URL.
+        // Unwrap once, then require the inner URL to match the same allowlist.
+        if(unwrap&&/^https?:\/{1,2}/i.test(relative))return fromUrl(relative.replace(/^(https?:)\/(?!\/)/i,'$1//'),false);
+        safeRelative(relative);
+        return {root:mapping.root,relative,remote:mapping.current?url:null};
     }
+    if(typeof source!=='string'||!source)throw fail(404,'Document is unavailable.');
+    if(source.startsWith('admin-private:')){
+        const name=source.slice('admin-private:'.length);
+        if(!/^[a-f0-9-]+\.(png|jpg|webp|avif|pdf)$/.test(name))throw fail(404,'Document is unavailable.');
+        return {root:locations.privateRoot,relative:name,private:true};
+    }
+    if(/^https?:\/\//i.test(source))return fromUrl(source);
+    if(path.isAbsolute(source)&&inside(locations.publicRoot,path.resolve(source)))return {root:locations.publicRoot,relative:path.relative(locations.publicRoot,source)};
+    const relative=safeRelative(source.replace(/^\/?uploads\//,''));
+    return {root:locations.publicRoot,relative,remote:new URL(relative.split('/').map(encodeURIComponent).join('/'),locations.base)};
+}
+async function readDocument(source,{fetchImpl=fetch,locations=roots()}={}){
+    const location=documentLocation(source,locations);
+    const roots=[location.root,...(!location.private&&path.resolve(location.root)===path.resolve(locations.publicRoot)?locations.fallbackRoots||[]:[])];
     let buffer;
-    try{const real=await fs.realpath(local);const allowed=source.startsWith('admin-private:')?locations.privateRoot:locations.publicRoot;const realRoot=await fs.realpath(allowed);if(!inside(realRoot,real))throw fail(403,'This document location is not permitted.');buffer=await readBoundedFile(real);}catch(error){
-        if(error.code!=='ENOENT')throw error;
-        if(!remote)throw fail(404,'Document file is unavailable.');
-        let response;try{response=await fetchImpl(remote,{signal:AbortSignal.timeout(15000),redirect:'error'});}catch{throw fail(502,'Unable to load this document from storage.');}
+    for(const root of roots){
+        const local=path.resolve(root,location.relative);
+        if(!inside(root,local))throw fail(404,'Document is unavailable.');
+        try {
+            const real=await fs.realpath(local),realRoot=await fs.realpath(root);
+            if(!inside(realRoot,real))throw fail(403,'This document location is not permitted.');
+            buffer=await readBoundedFile(real);break;
+        } catch(error){if(error.code!=='ENOENT')throw error;}
+    }
+    if(!buffer){
+        if(!location.remote)throw fail(404,'Document file is unavailable.');
+        let response;try{response=await fetchImpl(location.remote,{signal:AbortSignal.timeout(15000),redirect:'error'});}catch{throw fail(502,'Unable to load this document from storage.');}
         if(!response.ok)throw fail(response.status===404?404:502,'Document file is unavailable.');
         if(Number(response.headers.get('content-length'))>MAX_BYTES){await response.body?.cancel();throw fail(413,'Document is too large to preview.');}
         const parts=[];let size=0;for await(const part of response.body){size+=part.length;if(size>MAX_BYTES)throw fail(413,'Document is too large to preview.');parts.push(Buffer.from(part));}buffer=Buffer.concat(parts);

@@ -15,3 +15,36 @@ test('remote document reads reject unrelated hosts, traversal, and redirects',as
 test('a symlink cannot reveal files outside the configured upload directory',async t=>{
     const locations=await fixture(t);const outside=path.join(path.dirname(locations.publicRoot),'outside.png');await fs.writeFile(outside,png);await fs.symlink(outside,path.join(locations.publicRoot,'link.png'));await assert.rejects(readDocument('link.png',{locations}),{status:403});
 });
+
+test('legacy URLs read migrated local storage without contacting the old host',async t=>{
+    const locations=await fixture(t);locations.legacy=[{base:new URL('https://legacy.example/uploads/'),root:locations.publicRoot}];
+    await fs.writeFile(path.join(locations.publicRoot,'photo.png'),png);
+    const file=await readDocument('https://legacy.example/uploads/photo.png',{locations,fetchImpl:()=>assert.fail('No legacy network fetch')});
+    assert.deepEqual(file.buffer,png);
+    await assert.rejects(readDocument('https://legacy.example/uploads/missing.png',{locations,fetchImpl:()=>assert.fail('No legacy network fetch')}),{status:404});
+});
+test('old driver URLs and once-prefixed URLs resolve to the configured private legacy root',async t=>{
+    const locations=await fixture(t);const legacy=path.join(path.dirname(locations.publicRoot),'legacy-drivers');await fs.mkdir(legacy);await fs.writeFile(path.join(legacy,'cnic.png'),png);
+    locations.legacy=[{base:new URL('https://legacy.example/uploads/'),root:locations.publicRoot},{base:new URL('https://legacy.example/Drivers/uploads/'),root:legacy}];
+    for(const source of ['https://legacy.example/Drivers/uploads/cnic.png','https://legacy.example/uploads/https://legacy.example/Drivers/uploads/cnic.png','https://legacy.example/uploads/https:/legacy.example/Drivers/uploads/cnic.png'])
+        assert.deepEqual((await readDocument(source,{locations})).buffer,png);
+});
+test('nested URLs cannot bypass host, credentials, traversal or prefix restrictions',async t=>{
+    const locations=await fixture(t);locations.legacy=[{base:new URL('https://legacy.example/uploads/'),root:locations.publicRoot}];
+    const fetchImpl=()=>assert.fail('Untrusted URLs must not be fetched');
+    for(const source of ['https://legacy.example/uploads/https:/evil.example/uploads/x.png','https://legacy.example:444/uploads/x.png','https://user:pass@legacy.example/uploads/x.png','https://legacy.example/uploads-evil/x.png','https://legacy.example/uploads/%2e%2e%2fsecret.png','https://legacy.example/uploads/https:/legacy.example/secret/x.png'])
+        await assert.rejects(readDocument(source,{locations,fetchImpl}));
+});
+test('legacy storage symlinks cannot expose files outside the configured root',async t=>{
+    const locations=await fixture(t);const legacy=path.join(path.dirname(locations.publicRoot),'legacy');await fs.mkdir(legacy);
+    const outside=path.join(locations.privateRoot,'outside.png');await fs.writeFile(outside,png);await fs.symlink(outside,path.join(legacy,'link.png'));
+    locations.legacy=[{base:new URL('https://legacy.example/uploads/'),root:legacy}];
+    await assert.rejects(readDocument('https://legacy.example/uploads/link.png',{locations}),{status:403});
+});
+test('configured fallback finds old API uploads but cannot substitute missing private documents',async t=>{
+    const locations=await fixture(t);const fallback=path.join(path.dirname(locations.publicRoot),'fallback');await fs.mkdir(fallback);locations.fallbackRoots=[fallback];
+    await fs.writeFile(path.join(fallback,'old.png'),png);
+    for(const source of ['old.png','https://fixture.example/uploads/old.png'])assert.deepEqual((await readDocument(source,{locations})).buffer,png);
+    await fs.writeFile(path.join(fallback,'abc.png'),png);
+    await assert.rejects(readDocument('admin-private:abc.png',{locations}),{status:404});
+});
