@@ -127,3 +127,18 @@ test('adding the missing fifth document allows the existing approval validation 
  assert.equal(f.state.commits,2);
  assert.ok(f.state.queries.some(q=>q.sql.startsWith("UPDATE city_to_city_driver_documents SET review_status='approved'")));
 });
+
+test('approval identifies the exact missing document without changing the application',async()=>{
+    const f=fixture({missingVehicleDocument:true});
+    await assert.rejects(f.service.review(12,1,{status:'approved',expected_status:'pending'}),error=>{
+        assert.equal(error.status,400);assert.match(error.message,/Vehicle registration \(vehicle 15\) \(missing\)/);return true;
+    });
+    assert.equal(f.state.commits,0);
+});
+test('approval names an expired document rather than claiming every document is missing',async()=>{
+    const f=fixture();f.state.documents.find(doc=>doc.document_type==='license').expires_at='2000-01-01';
+    await assert.rejects(f.service.review(12,1,{status:'approved',expected_status:'pending'}),error=>{
+        assert.equal(error.status,400);assert.match(error.message,/Driving license \(expired\)/);assert.doesNotMatch(error.message,/CNIC/);return true;
+    });
+    assert.equal(f.state.commits,0);
+});

@@ -110,9 +110,11 @@ function createAdminCityToCityDrivers(pool, { store = storeDocument, remove = fi
                     const [documents] = await conn.query('SELECT id,document_type,vehicle_id,expires_at FROM city_to_city_driver_documents WHERE city_to_city_driver_id=? ORDER BY id DESC FOR UPDATE', [driverId]);
                     const latest = new Map();
                     for (const doc of documents) { const key = `${doc.document_type}:${doc.vehicle_id || 0}`; if (!latest.has(key)) latest.set(key, doc); }
-                    const needed = ['photo','cnic_front','cnic_back','license'].map(type => latest.get(`${type}:0`));
-                    for (const vehicle of vehicles) needed.push(latest.get(`vehicle_registration:${vehicle.id}`));
-                    if (needed.some(doc => !doc || (doc.expires_at && new Date(doc.expires_at) <= new Date()))) throw fail(400, 'Upload all five required, unexpired identity and vehicle documents before approval.');
+                    const slots = [['photo','Driver photo'],['cnic_front','CNIC front'],['cnic_back','CNIC back'],['license','Driving license']].map(([type,label]) => ({label,document:latest.get(`${type}:0`)}));
+                    for (const vehicle of vehicles) slots.push({label:`Vehicle registration (vehicle ${vehicle.id})`,document:latest.get(`vehicle_registration:${vehicle.id}`)});
+                    const incomplete = slots.filter(slot => !slot.document || (slot.document.expires_at && new Date(slot.document.expires_at) <= new Date()));
+                    if (incomplete.length) throw fail(400, `Upload or replace these required documents before approval: ${incomplete.map(slot => slot.label + (slot.document ? ' (expired)' : ' (missing)')).join(', ')}.`);
+                    const needed = slots.map(slot => slot.document);
                     const [services] = await conn.query("SELECT ds.id FROM city_to_city_driver_services ds JOIN city_to_city_services s ON s.id=ds.service_id WHERE ds.city_to_city_driver_id=? AND ds.approval_status IN ('pending','approved') AND s.is_active=1 FOR UPDATE", [driverId]);
                     if (!services.length) throw fail(400, 'At least one selected active service is required.');
                     await conn.query(`UPDATE city_to_city_driver_documents SET review_status='approved',reviewed_by=?,reviewed_at=NOW(),rejection_reason=NULL WHERE id IN (${needed.map(() => '?').join(',')})`, [actorId,...needed.map(doc => doc.id)]);
