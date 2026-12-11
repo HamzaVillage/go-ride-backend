@@ -12,7 +12,12 @@ const {
     category,
     snapshotRide
 } = require('./rideCategoryModel');
-const { getSearchState, getSearchConfig } = require('./driverDispatch');
+const {
+    getSearchState,
+    getSearchConfig,
+    SEARCH_DURATION_SECONDS,
+    SEARCH_SELECTION_GRACE_SECONDS
+} = require('./driverDispatch');
 const money = (value) =>
     Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 function createRideCategoryService({
@@ -137,7 +142,7 @@ function createRideCategoryService({
         )
             return [];
         const [rates] = await conn.query(
-            "SELECT * FROM vehicle_fare_rate WHERE Is_Active=1 AND Search_Family='car' ORDER BY Base_Fare, Rate_ID_Pk"
+            "SELECT * FROM vehicle_fare_rate WHERE Is_Active=1 AND Search_Family IN ('car','rickshaw') ORDER BY Base_Fare, Rate_ID_Pk"
         );
         return rates;
     }
@@ -163,6 +168,8 @@ function createRideCategoryService({
                     ride,
                     await getSearchConfig(conn)
                 );
+                if (!search.expansion_available)
+                    throw fail(409, 'More ride categories will be available after 3 minutes of searching.');
                 const selected = rideCategories(ride);
                 if (selected.length >= 100)
                     return {
@@ -274,6 +281,8 @@ function createRideCategoryService({
                 await conn.beginTransaction();
                 open = true;
                 const ride = await owned(conn, userId, rideId, true);
+                if (Number(ride.Search_Age_Seconds) >= SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS)
+                    throw fail(409, 'The one-minute category selection time has ended.');
                 const selected = rideCategories(ride);
                 if (
                     selected.some(
@@ -321,8 +330,9 @@ function createRideCategoryService({
                         'The category fare changed. Review the updated price.'
                     );
                 selected.push(snapshot);
-                const deadline =
-                    Math.floor(Number(ride.Search_Age_Seconds)) + 300;
+                // Keep the original 3-minute prompt. The server gives the rider
+                // one fixed minute to add the rickshaw category.
+                const deadline = Number(ride.Search_Next_Prompt_Seconds || 180);
                 await conn.query(
                     'UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=?,Search_Revision=Search_Revision+1 WHERE Ride_ID_Pk=?',
                     [JSON.stringify(selected), deadline, rideId]
@@ -360,8 +370,8 @@ function createRideCategoryService({
                     search.expansion_available &&
                     expectedRevision === Number(ride.Search_Revision || 0)
                 ) {
-                    const deadline =
-                        Math.floor(Number(ride.Search_Age_Seconds)) + 300;
+                    // Continuing does not extend the server-enforced selection deadline.
+                    const deadline = Number(ride.Search_Next_Prompt_Seconds || 180);
                     await conn.query(
                         'UPDATE ride_history SET Search_Next_Prompt_Seconds=?,Search_Revision=Search_Revision+1 WHERE Ride_ID_Pk=?',
                         [deadline, rideId]

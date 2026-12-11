@@ -9,7 +9,8 @@ function positiveSetting(name, fallback, max) {
 
 const SEARCH_STAGE_SECONDS = 30;
 const SEARCH_STEP_KM = 5;
-const SEARCH_DURATION_SECONDS = 300;
+const SEARCH_DURATION_SECONDS = 180;
+const SEARCH_SELECTION_GRACE_SECONDS = 60;
 async function getSearchConfig(conn, { requireRideEnabled = false } = {}) {
     const rows = await cache.remember('search:config', 5, async () => {
         const [result] = await conn.query("SELECT dispatch_radius_km, dispatch_min_radius_km, ride_service FROM sysconfigsetup WHERE SCS_ID_Pk = 1 LIMIT 1");
@@ -33,12 +34,17 @@ function getSearchState(ride, config) {
     const stage = age < SEARCH_STAGE_SECONDS ? 0 : age < SEARCH_STAGE_SECONDS * 2 ? 1 : 2;
     const nextPrompt = Number(ride.Search_Next_Prompt_Seconds ?? SEARCH_DURATION_SECONDS);
     if (!Number.isSafeInteger(nextPrompt) || nextPrompt < SEARCH_DURATION_SECONDS) throw new Error('Invalid search prompt deadline');
+    const hasRickshaw = rideCategories(ride).some(item => {
+        const type = category(item.vehicle_type);
+        return type.includes('rickshaw') || type === 'auto';
+    });
+    const expansionAvailable = !hasRickshaw && age >= nextPrompt;
     return {
         radius_km: stage === 0 ? config.minRadiusKm : stage === 1 ? Math.min(config.maxRadiusKm, config.minRadiusKm * 2) : config.maxRadiusKm,
         min_radius_km: config.minRadiusKm, max_radius_km: config.maxRadiusKm,
-        stage, remaining_seconds: Math.max(0, nextPrompt - age),
+        stage, remaining_seconds: hasRickshaw ? 0 : Math.max(0, (expansionAvailable ? nextPrompt + SEARCH_SELECTION_GRACE_SECONDS : nextPrompt) - age),
         duration_seconds: SEARCH_DURATION_SECONDS, exhausted: false,
-        expansion_available: age >= nextPrompt, revision: Number(ride.Search_Revision || 0),
+        expansion_available: expansionAvailable, revision: Number(ride.Search_Revision || 0),
         selected_categories: rideCategories(ride),
     };
 }
@@ -160,4 +166,4 @@ async function dispatchRide(io, conn, ride, event, payload, config, delivered = 
     return count;
 }
 
-module.exports = { getSearchConfig, getSearchState, getSearchDurationSeconds, SEARCH_STAGE_SECONDS, SEARCH_STEP_KM, getDispatchRadiusKm, presenceTtlMs, category, validCoordinates, distanceKm, freshPresence, matchesRide, getDriverPresence, dispatchRide, nearbyDriverLocations, clearDriverPresence };
+module.exports = { getSearchConfig, getSearchState, getSearchDurationSeconds, SEARCH_STAGE_SECONDS, SEARCH_STEP_KM, SEARCH_DURATION_SECONDS, SEARCH_SELECTION_GRACE_SECONDS, getDispatchRadiusKm, presenceTtlMs, category, validCoordinates, distanceKm, freshPresence, matchesRide, getDriverPresence, dispatchRide, nearbyDriverLocations, clearDriverPresence };

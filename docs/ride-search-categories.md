@@ -1,17 +1,15 @@
-# Five-minute ride search and additional car categories
+# Three-minute ride search and rickshaw selection
 
-One ride stays active while the rider adds more eligible car categories. With
-DB bounds of 5/12 km, search starts at 5 km, expands to 10 km after 30 seconds,
-and reaches 12 km after 60 seconds. At 300 seconds the rider can add a category
-or continue searching. This is a prompt deadline, not an automatic cancellation.
+One ride searches for cars first. With DB bounds of 5/12 km, search starts at
+5 km, expands to 10 km after 30 seconds, and reaches 12 km after 60 seconds.
+After 180 seconds the rider can add eligible car categories or a rickshaw. The
+rickshaw selection window lasts 60 seconds; if no rickshaw is added, the backend
+cancels the request at 240 seconds even when the rider has closed the app.
 
 Adding AC after Mini keeps Mini active at its previously confirmed price. Adding
 Premium later searches Mini, AC and Premium simultaneously. Added categories
-immediately use the already-expanded radius. Only the next prompt moves forward
-by five minutes; the original radius clock is never restarted. After all options
-are selected, Continue extends the prompt cycle without removing categories.
-Search remains active until an acceptance or explicit cancellation, including
-while the category prompt is waiting for the rider's decision.
+immediately use the already-expanded radius. The one-minute rickshaw deadline
+does not extend when other categories are added or the rider taps continue.
 
 ## Pricing and safety
 
@@ -86,7 +84,7 @@ Added storage:
 
 - ride_history.Search_Categories: JSON snapshots; NULL existing rides fall back
   to their original agreed category.
-- Search_Next_Prompt_Seconds: elapsed seconds from CreatedAt; initially 300.
+- Search_Next_Prompt_Seconds: elapsed seconds from CreatedAt; initially 180.
 - Search_Revision: detects stale or concurrent changes.
 - vehicle_fare_rate.Search_Family: Mini/AC/Premium and their existing Ride-prefixed
   labels are seeded as car; bike/rickshaw stay separate. Other types default to
@@ -107,17 +105,18 @@ updated mobile JavaScript too. Previously cancelled rides remain cancelled.
 
 If searches still end at 90 seconds, verify that every deployed API/search worker
 is running this checkout and has restarted after deployment. Applying the schema
-alone does not replace running code. This checkout has no automatic no-driver
-cancellation. The mobile client verifies legacy ride_search_exhausted socket
+alone does not replace running code. Searches auto-cancel only when the rider
+does not add a rickshaw within the one-minute selection window; other searches
+remain active until acceptance or explicit cancellation. The mobile client verifies legacy ride_search_exhausted socket
 events against the authenticated search-status endpoint before dismissing a
 search; Requested searches and verification failures remain on screen. A ride
 actually cancelled by an older backend remains cancelled and must not be silently
 resurrected by the client.
 
-Observed diagnosis on the configured DB: rides 982–985 had the new category
-snapshots and prompt deadline 300, but were cancelled by System with
+Earlier diagnosis on the configured DB: rides 982–985 had category snapshots
+and a 300-second prompt deadline, but were cancelled by System with
 NO_DRIVER_AVAILABLE at 80–81 seconds. The ngrok app route correctly reached the
-updated local backend and returned duration_seconds 300 before the DB status
+updated local backend and returned the then-current duration before the DB status
 changed. No DB events or cancellation triggers were found; database sessions
 also existed from another server. This points to a legacy worker sharing the DB,
 although its exact remote process has not been inspected.

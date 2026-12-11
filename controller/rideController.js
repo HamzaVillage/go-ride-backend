@@ -90,7 +90,7 @@ const rideController = {
                 Peak_Hour_Surcharge: peak_hour_surcharge, Waiting_Charges: waiting_charges,
                 Is_Peak_Hour: is_peak_hour ? 1 : 0, Is_Night_Ride: is_night_ride ? 1 : 0,
                 Fee_Percentage: fee_percentage, Organization_Fee: organization_fee});
-            await conn.query('UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=300,Search_Revision=0 WHERE Ride_ID_Pk=?',
+            await conn.query('UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=180,Search_Revision=0 WHERE Ride_ID_Pk=?',
                 [JSON.stringify([initialCategory]), result.insertId]);
             if (transactionOpen) { await conn.commit(); transactionOpen = false; }
 
@@ -140,7 +140,7 @@ const rideController = {
                 search = getSearchState(ride, await getSearchConfig(conn));
             }
             return res.json({ success: true, rideId: ride.Ride_ID_Pk, status: ride.Ride_Status,
-                no_driver_available: ride.Ride_Status === 'Cancelled' && ride.Cancellation_Reason === 'NO_DRIVER_AVAILABLE', search });
+                no_driver_available: ride.Ride_Status === 'Cancelled' && ['NO_DRIVER_AVAILABLE', 'SEARCH_SELECTION_TIMEOUT'].includes(ride.Cancellation_Reason), search });
         } catch (err) {
             console.error('Ride search status error:', err.message);
             return res.status(500).json({ success: false, message: 'Unable to check ride search' });
@@ -414,7 +414,14 @@ const rideController = {
                 const rideRoom = `ride:${ride_id}`;
                 const rooms = vehicleRooms(ride);
 
-                const payload = { ride_id, driver_id, ride: updatedRide[0] };
+                const payload = {
+                    ride_id,
+                    driver_id,
+                    driver_lat: Number(presence.lat),
+                    driver_lng: Number(presence.lng),
+                    driver_heading: Number(presence.heading) || 0,
+                    ride: updatedRide[0]
+                };
 
                 // Emit to rider's user room (rider is always in user:userId when connected)
                 console.log(`📡 Emitting ride_accepted to ${riderRoom}`);
