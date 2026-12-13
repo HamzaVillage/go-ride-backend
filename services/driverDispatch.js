@@ -1,6 +1,6 @@
 const { cache } = require('./redisCache');
 const { createHash } = require('node:crypto');
-const { rideCategories, categoryRide, driverRideCategories, eligibleDriverCategories, driverCategoryRide } = require('./rideCategoryModel');
+const { rideCategories, categoryRide, driverRideCategories, eligibleDriverCategories, driverCategoryRide, searchFamily } = require('./rideCategoryModel');
 const { notifyRideRequests } = require('./rideRequestAlerts');
 function positiveSetting(name, fallback, max) {
     const value = Number(process.env[name]);
@@ -34,15 +34,14 @@ function getSearchState(ride, config) {
     const stage = age < SEARCH_STAGE_SECONDS ? 0 : age < SEARCH_STAGE_SECONDS * 2 ? 1 : 2;
     const nextPrompt = Number(ride.Search_Next_Prompt_Seconds ?? SEARCH_DURATION_SECONDS);
     if (!Number.isSafeInteger(nextPrompt) || nextPrompt < SEARCH_DURATION_SECONDS) throw new Error('Invalid search prompt deadline');
-    const hasRickshaw = rideCategories(ride).some(item => {
-        const type = category(item.vehicle_type);
-        return type.includes('rickshaw') || type === 'auto';
-    });
-    const expansionAvailable = !hasRickshaw && age >= nextPrompt;
+    const isCarSearch = searchFamily(ride.Vehicle_Type) === 'car';
+    const hasAlternativeFamily = rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car');
+    const expansionAvailable = isCarSearch && !hasAlternativeFamily && age >= nextPrompt;
+    const selectionWindowOpen = isCarSearch && !hasAlternativeFamily;
     return {
         radius_km: stage === 0 ? config.minRadiusKm : stage === 1 ? Math.min(config.maxRadiusKm, config.minRadiusKm * 2) : config.maxRadiusKm,
         min_radius_km: config.minRadiusKm, max_radius_km: config.maxRadiusKm,
-        stage, remaining_seconds: hasRickshaw ? 0 : Math.max(0, (expansionAvailable ? nextPrompt + SEARCH_SELECTION_GRACE_SECONDS : nextPrompt) - age),
+        stage, remaining_seconds: selectionWindowOpen ? Math.max(0, (age < nextPrompt ? nextPrompt : nextPrompt + SEARCH_SELECTION_GRACE_SECONDS) - age) : 0,
         duration_seconds: SEARCH_DURATION_SECONDS, exhausted: false,
         expansion_available: expansionAvailable, revision: Number(ride.Search_Revision || 0),
         selected_categories: rideCategories(ride),

@@ -2,6 +2,12 @@ const category = (value) =>
     String(value || '')
         .trim()
         .toLowerCase();
+function searchFamily(value) {
+    const type = category(value);
+    if (type.includes('rickshaw') || type === 'auto') return 'rickshaw';
+    if (type.includes('bike') || type.includes('cycle')) return 'bike';
+    return 'car';
+}
 const money = (value) =>
     Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 // Preferences are ordered: an AC driver sees the AC offer when a request
@@ -106,6 +112,7 @@ function vehicleRooms(ride) {
 }
 module.exports = {
     category,
+    searchFamily,
     driverRideCategories,
     eligibleDriverCategories,
     driverCategoryRide,

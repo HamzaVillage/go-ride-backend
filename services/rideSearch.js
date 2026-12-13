@@ -1,5 +1,5 @@
-const { getSearchConfig, getSearchState, dispatchRide, SEARCH_DURATION_SECONDS, SEARCH_SELECTION_GRACE_SECONDS, category } = require('./driverDispatch');
-const { rideCategories } = require('./rideCategoryModel');
+const { getSearchConfig, getSearchState, dispatchRide, SEARCH_DURATION_SECONDS, SEARCH_SELECTION_GRACE_SECONDS } = require('./driverDispatch');
+const { rideCategories, searchFamily } = require('./rideCategoryModel');
 
 // Age comes from MySQL CreatedAt/NOW(), so search deadlines survive server restarts
 // and do not depend on the rider keeping their app open.
@@ -18,12 +18,10 @@ async function tickSearches(conn, io, state) {
     for (const ride of rides) {
         try {
             const selected = rideCategories(ride);
-            const hasRickshaw = selected.some(item => {
-                const type = category(item.vehicle_type);
-                return type.includes('rickshaw') || type === 'auto';
-            });
+            const isCarSearch = searchFamily(ride.Vehicle_Type) === 'car';
+            const hasAlternativeFamily = selected.some(item => searchFamily(item.vehicle_type) !== 'car');
             const selectionDeadline = SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS;
-            if (!hasRickshaw && Number(ride.Search_Age_Seconds) >= selectionDeadline) {
+            if (isCarSearch && !hasAlternativeFamily && Number(ride.Search_Age_Seconds) >= selectionDeadline) {
                 const [result] = await conn.query(
                     "UPDATE ride_history SET Ride_Status='Cancelled',Cancelled_By='System',Cancellation_Reason='SEARCH_SELECTION_TIMEOUT' WHERE Ride_ID_Pk=? AND Ride_Status='Requested' AND Driver_ID_Fk IS NULL",
                     [ride.Ride_ID_Pk]

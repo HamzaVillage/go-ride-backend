@@ -105,9 +105,12 @@ updated mobile JavaScript too. Previously cancelled rides remain cancelled.
 
 If searches still end at 90 seconds, verify that every deployed API/search worker
 is running this checkout and has restarted after deployment. Applying the schema
-alone does not replace running code. Searches auto-cancel only when the rider
-does not add a rickshaw within the one-minute selection window; other searches
-remain active until acceptance or explicit cancellation. The mobile client verifies legacy ride_search_exhausted socket
+alone does not replace running code. For car searches, Mini/AC/Premium variants
+can be added immediately. At three minutes, Bike/Rickshaw categories become
+available for one minute. The search auto-cancels server-side if no Bike or
+Rickshaw category is added by then, even if the rider closes the app. Adding
+either family keeps the request active until acceptance or explicit cancellation.
+The mobile client verifies legacy ride_search_exhausted socket
 events against the authenticated search-status endpoint before dismissing a
 search; Requested searches and verification failures remain on screen. A ride
 actually cancelled by an older backend remains cancelled and must not be silently

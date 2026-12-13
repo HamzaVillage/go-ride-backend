@@ -10,6 +10,7 @@ const { includedPlatformFee } = require('./platformFee');
 const {
     rideCategories,
     category,
+    searchFamily,
     snapshotRide
 } = require('./rideCategoryModel');
 const {
@@ -130,7 +131,7 @@ function createRideCategoryService({
         });
         return rideCategories({ Search_Categories: [snapshot] })[0];
     }
-    async function carRates(conn, ride) {
+    async function searchRates(conn, ride) {
         const [[base]] = await conn.query(
             'SELECT Search_Family FROM vehicle_fare_rate WHERE LOWER(TRIM(Vehicle_Type))=? LIMIT 1',
             [category(rideCategories(ride)[0].vehicle_type)]
@@ -142,7 +143,7 @@ function createRideCategoryService({
         )
             return [];
         const [rates] = await conn.query(
-            "SELECT * FROM vehicle_fare_rate WHERE Is_Active=1 AND Search_Family IN ('car','rickshaw') ORDER BY Base_Fare, Rate_ID_Pk"
+            "SELECT * FROM vehicle_fare_rate WHERE Is_Active=1 AND Search_Family IN ('car','bike','rickshaw') ORDER BY Base_Fare, Rate_ID_Pk"
         );
         return rates;
     }
@@ -168,8 +169,13 @@ function createRideCategoryService({
                     ride,
                     await getSearchConfig(conn)
                 );
-                if (!search.expansion_available)
-                    throw fail(409, 'More ride categories will be available after 3 minutes of searching.');
+                const age = Number(ride.Search_Age_Seconds);
+                const familyWindowOpen = searchFamily(ride.Vehicle_Type) === 'car' &&
+                    (age < SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS) &&
+                    (age < SEARCH_DURATION_SECONDS || search.expansion_available ||
+                        rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car'));
+                if (!familyWindowOpen)
+                    throw fail(409, 'This search is no longer accepting additional categories.');
                 const selected = rideCategories(ride);
                 if (selected.length >= 100)
                     return {
@@ -177,8 +183,11 @@ function createRideCategoryService({
                         selected_categories: selected,
                         search
                     };
-                let rates = (await carRates(conn, ride)).filter(
+                let rates = (await searchRates(conn, ride)).filter(
                     (rate) =>
+                        (age < SEARCH_DURATION_SECONDS
+                            ? String(rate.Search_Family || '').toLowerCase() === 'car'
+                            : String(rate.Search_Family || '').toLowerCase() !== 'car') &&
                         !selected.some(
                             (value) =>
                                 value.vehicle_type ===
@@ -223,8 +232,11 @@ function createRideCategoryService({
                         409,
                         'Your search changed. Refresh the category list.'
                     );
-                rates = (await carRates(conn, fresh)).filter(
+                rates = (await searchRates(conn, fresh)).filter(
                     (rate) =>
+                        (age < SEARCH_DURATION_SECONDS
+                            ? String(rate.Search_Family || '').toLowerCase() === 'car'
+                            : String(rate.Search_Family || '').toLowerCase() !== 'car') &&
                         !selected.some(
                             (value) =>
                                 value.vehicle_type ===
@@ -281,7 +293,8 @@ function createRideCategoryService({
                 await conn.beginTransaction();
                 open = true;
                 const ride = await owned(conn, userId, rideId, true);
-                if (Number(ride.Search_Age_Seconds) >= SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS)
+                const age = Number(ride.Search_Age_Seconds);
+                if (searchFamily(ride.Vehicle_Type) === 'car' && age >= SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS)
                     throw fail(409, 'The one-minute category selection time has ended.');
                 const selected = rideCategories(ride);
                 if (
@@ -306,11 +319,15 @@ function createRideCategoryService({
                         409,
                         'Your search changed. Refresh the category list.'
                     );
-                const rate = (await carRates(conn, ride)).find(
+                const rate = (await searchRates(conn, ride)).find(
                     (value) =>
                         category(value.Vehicle_Type) ===
                         quote.snapshot.vehicle_type
                 );
+                if (searchFamily(ride.Vehicle_Type) === 'car' &&
+                    ((age < SEARCH_DURATION_SECONDS && String(rate?.Search_Family || '').toLowerCase() !== 'car') ||
+                     (age >= SEARCH_DURATION_SECONDS && String(rate?.Search_Family || '').toLowerCase() === 'car')))
+                    throw fail(409, 'Choose a category from the current search stage.');
                 if (
                     !rate ||
                     quote.route.km > Number(rate.Maximum_Distance ?? 9999.99)
