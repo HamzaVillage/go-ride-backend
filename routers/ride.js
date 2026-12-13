@@ -33,7 +33,8 @@ const categoryAction = action => async (req, res) => {
 };
 router.get('/search/:rideId/categories', authMiddleware, categoryAction(req => categorySearch.list(req.user.userId, req.params.rideId)));
 router.post('/search/:rideId/categories', authMiddleware, categoryAction(async req => {
-    const result = await categorySearch.add(req.user.userId, req.params.rideId, req.body?.quote);
+    const quotes = req.body?.quotes || (req.body?.quote ? [req.body.quote] : []);
+    const result = await categorySearch.addMany(req.user.userId, req.params.rideId, quotes);
     if (!result.already_added) {
         let conn;
         try {

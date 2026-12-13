@@ -84,7 +84,7 @@ const rideController = {
             );
 
             const confirmedOffer = await offers.reserve(conn,{rideId:result.insertId,userId:user_id,audience:'rider',gross:Number(fare),verifiedLimit:promotion?.discount_base_limit,expected:req.body.offer_quote});
-            const initialCategory = snapshotRide({Vehicle_Type: vehicle_type, Fare: fare, Distance:distance, Duration:duration,
+            const initialCategory = snapshotRide({Vehicle_Type: vehicle_type, Search_Family: rateRows[0].Search_Family, Fare: fare, Distance:distance, Duration:duration,
                 Customer_Payable: confirmedOffer.customer_payable, Rider_Discount: confirmedOffer.discount_amount,
                 Base_Fare: base_fare, Per_Km_Rate: per_km_rate, Night_Charge: night_charge,
                 Peak_Hour_Surcharge: peak_hour_surcharge, Waiting_Charges: waiting_charges,

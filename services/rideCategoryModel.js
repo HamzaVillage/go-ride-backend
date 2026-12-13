@@ -3,10 +3,15 @@ const category = (value) =>
         .trim()
         .toLowerCase();
 function searchFamily(value) {
+    const configured = value && typeof value === 'object'
+        ? value.search_family || value.Search_Family
+        : null;
+    if (configured) return category(configured);
     const type = category(value);
     if (type.includes('rickshaw') || type === 'auto') return 'rickshaw';
     if (type.includes('bike') || type.includes('cycle')) return 'bike';
-    return 'car';
+    if (type === 'car' || ['mini', 'ac', 'premium'].includes(type.replace(/^ride\s+/, ''))) return 'car';
+    return 'other';
 }
 const money = (value) =>
     Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -30,6 +35,7 @@ function driverCategoryRide(ride, vehicleType) {
 function snapshotRide(ride) {
     return {
         vehicle_type: category(ride.Vehicle_Type),
+        search_family: searchFamily(ride),
         label: ride.Vehicle_Type,
         distance: Number(ride.Distance || 0),
         duration: Number(ride.Duration || 0),
@@ -78,7 +84,7 @@ function rideCategories(ride) {
             throw new Error('Invalid stored category fare');
         }
         seen.add(type);
-        return { ...value, vehicle_type: type };
+        return { ...value, vehicle_type: type, search_family: searchFamily(value) };
     });
 }
 function categoryRide(ride, vehicleType) {

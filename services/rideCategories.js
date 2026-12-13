@@ -114,6 +114,7 @@ function createRideCategoryService({
         const fee = includedPlatformFee(rate, fare.total_fare);
         const snapshot = snapshotRide({
             Vehicle_Type: rate.Vehicle_Type,
+            Search_Family: rate.Search_Family,
             Distance: verifiedRoute.km,
             Duration: verifiedRoute.minutes,
             Fare: fare.total_fare,
@@ -131,19 +132,9 @@ function createRideCategoryService({
         });
         return rideCategories({ Search_Categories: [snapshot] })[0];
     }
-    async function searchRates(conn, ride) {
-        const [[base]] = await conn.query(
-            'SELECT Search_Family FROM vehicle_fare_rate WHERE LOWER(TRIM(Vehicle_Type))=? LIMIT 1',
-            [category(rideCategories(ride)[0].vehicle_type)]
-        );
-        if (
-            String(base?.Search_Family || '')
-                .trim()
-                .toLowerCase() !== 'car'
-        )
-            return [];
+    async function searchRates(conn) {
         const [rates] = await conn.query(
-            "SELECT * FROM vehicle_fare_rate WHERE Is_Active=1 AND Search_Family IN ('car','bike','rickshaw') ORDER BY Base_Fare, Rate_ID_Pk"
+            "SELECT * FROM vehicle_fare_rate WHERE Is_Active=1 AND Search_Family IS NOT NULL AND TRIM(Search_Family)<>'' ORDER BY Base_Fare, Rate_ID_Pk"
         );
         return rates;
     }
@@ -171,13 +162,13 @@ function createRideCategoryService({
                 );
                 const age = Number(ride.Search_Age_Seconds);
                 const nextPrompt = Number(ride.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
-                const hasAlternativeFamily = rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car');
-                const familyWindowOpen = searchFamily(ride.Vehicle_Type) === 'car' &&
-                    age < nextPrompt + SEARCH_SELECTION_GRACE_SECONDS &&
-                    (age < nextPrompt || search.expansion_available || hasAlternativeFamily);
-                if (!familyWindowOpen)
-                    throw fail(409, 'This search is no longer accepting additional categories.');
                 const selected = rideCategories(ride);
+                const baseFamily = searchFamily(selected[0]);
+                const hasCrossFamilyCategory = selected.some(item => searchFamily(item) !== baseFamily);
+                const selectionWindowOpen = !hasCrossFamilyCategory &&
+                    age >= nextPrompt && age < nextPrompt + SEARCH_SELECTION_GRACE_SECONDS;
+                if (hasCrossFamilyCategory || (age >= nextPrompt && !selectionWindowOpen))
+                    return { categories: [], selected_categories: selected, search };
                 if (selected.length >= 100)
                     return {
                         categories: [],
@@ -186,9 +177,7 @@ function createRideCategoryService({
                     };
                 let rates = (await searchRates(conn, ride)).filter(
                     (rate) =>
-                        ((age < nextPrompt && !hasAlternativeFamily)
-                            ? String(rate.Search_Family || '').toLowerCase() === 'car'
-                            : String(rate.Search_Family || '').toLowerCase() !== 'car') &&
+                        (String(rate.Search_Family || '').trim().toLowerCase() === baseFamily) === !selectionWindowOpen &&
                         !selected.some(
                             (value) =>
                                 value.vehicle_type ===
@@ -235,13 +224,16 @@ function createRideCategoryService({
                     );
                 const freshAge = Number(fresh.Search_Age_Seconds);
                 const freshPrompt = Number(fresh.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
-                const freshHasAlternative = rideCategories(fresh).some(item => searchFamily(item.vehicle_type) !== 'car');
+                const freshSelected = rideCategories(fresh);
+                const freshBaseFamily = searchFamily(freshSelected[0]);
+                const freshHasCrossFamily = freshSelected.some(item => searchFamily(item) !== freshBaseFamily);
+                const freshSelectionWindowOpen = !freshHasCrossFamily && freshAge >= freshPrompt && freshAge < freshPrompt + SEARCH_SELECTION_GRACE_SECONDS;
+                if (freshHasCrossFamily || (freshAge >= freshPrompt && !freshSelectionWindowOpen))
+                    return { categories: [], selected_categories: freshSelected, search: getSearchState(fresh, await getSearchConfig(conn)) };
                 rates = (await searchRates(conn, fresh)).filter(
                     (rate) =>
-                        ((freshAge < freshPrompt && !freshHasAlternative)
-                            ? String(rate.Search_Family || '').toLowerCase() === 'car'
-                            : String(rate.Search_Family || '').toLowerCase() !== 'car') &&
-                        !selected.some(
+                        (String(rate.Search_Family || '').trim().toLowerCase() === freshBaseFamily) === !freshSelectionWindowOpen &&
+                        !freshSelected.some(
                             (value) =>
                                 value.vehicle_type ===
                                 category(rate.Vehicle_Type)
@@ -278,18 +270,23 @@ function createRideCategoryService({
                         })
                     });
                 }
-                return { categories, selected_categories: selected, search };
+                return { categories, selected_categories: freshSelected, search: getSearchState(fresh, await getSearchConfig(conn)) };
             } finally {
                 conn?.release();
             }
         },
         async add(userId, rideId, token) {
-            const quote = decode(token);
-            if (
-                String(quote.user_id) !== String(userId) ||
-                Number(quote.ride_id) !== Number(rideId)
-            )
-                throw fail(403, 'This quote belongs to another ride.');
+            return this.addMany(userId, rideId, [token]);
+        },
+        async addMany(userId, rideId, tokens) {
+            if (!Array.isArray(tokens) || !tokens.length || tokens.length > 100)
+                throw fail(400, 'Select at least one available category.');
+            const quotes = tokens.map(decode);
+            if (quotes.some(quote => String(quote.user_id) !== String(userId) || Number(quote.ride_id) !== Number(rideId)))
+                throw fail(403, 'A selected category quote belongs to another ride.');
+            const quoteTypes = quotes.map(quote => quote.snapshot?.vehicle_type);
+            if (quoteTypes.some(type => !type) || new Set(quoteTypes).size !== quoteTypes.length)
+                throw fail(400, 'Choose each category only once.');
             let conn,
                 open = false;
             try {
@@ -299,77 +296,60 @@ function createRideCategoryService({
                 const ride = await owned(conn, userId, rideId, true);
                 const age = Number(ride.Search_Age_Seconds);
                 const nextPrompt = Number(ride.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
-                if (searchFamily(ride.Vehicle_Type) === 'car' && age >= nextPrompt + SEARCH_SELECTION_GRACE_SECONDS)
-                    throw fail(409, 'The one-minute category selection time has ended.');
                 const selected = rideCategories(ride);
-                if (
-                    selected.some(
-                        (value) =>
-                            value.vehicle_type === quote.snapshot.vehicle_type
-                    )
-                ) {
-                    await conn.commit();
-                    open = false;
-                    return { ride, already_added: true };
-                }
-                if (selected.length >= 100)
+                const baseFamily = searchFamily(selected[0]);
+                const hasCrossFamilyCategory = selected.some(item => searchFamily(item) !== baseFamily);
+                const selectionWindowOpen = age >= nextPrompt && age < nextPrompt + SEARCH_SELECTION_GRACE_SECONDS;
+                if (hasCrossFamilyCategory || (age >= nextPrompt && !selectionWindowOpen))
+                    throw fail(409, 'The one-minute category selection time has ended.');
+                if (selected.length + quotes.length > 100)
                     throw fail(
                         409,
                         'All supported search categories have already been selected.'
                     );
-                if (
-                    Number(ride.Search_Revision || 0) !== quote.revision
-                )
+                const revision = Number(ride.Search_Revision || 0);
+                if (quotes.some(quote => Number(quote.revision) !== revision))
                     throw fail(
                         409,
                         'Your search changed. Refresh the category list.'
                     );
-                const rate = (await searchRates(conn, ride)).find(
-                    (value) =>
-                        category(value.Vehicle_Type) ===
-                        quote.snapshot.vehicle_type
-                );
-                const hasAlternativeFamily = selected.some(item => searchFamily(item.vehicle_type) !== 'car');
-                if (searchFamily(ride.Vehicle_Type) === 'car' &&
-                    ((age < nextPrompt && !hasAlternativeFamily && String(rate?.Search_Family || '').toLowerCase() !== 'car') ||
-                     ((age >= nextPrompt || hasAlternativeFamily) && String(rate?.Search_Family || '').toLowerCase() === 'car')))
-                    throw fail(409, 'Choose a category from the current search stage.');
-                if (
-                    !rate ||
-                    quote.route.km > Number(rate.Maximum_Distance ?? 9999.99)
-                )
-                    throw fail(409, 'This category is no longer available.');
-                const snapshot = await preview(
-                    conn,
-                    ride,
-                    rate,
-                    quote.route,
-                    await loadFarePolicy(conn),
-                    await offers.riderFarePreview(conn, ride)
-                );
-                if (JSON.stringify(snapshot) !== JSON.stringify(quote.snapshot))
-                    throw fail(
-                        409,
-                        'The category fare changed. Review the updated price.'
-                    );
-                selected.push(snapshot);
-                // Every accepted category restarts the server-side 3-minute
-                // search window; the grace minute starts after this deadline.
-                const deadline = age + SEARCH_DURATION_SECONDS;
+                if (selected.some(item => quoteTypes.includes(item.vehicle_type)))
+                    throw fail(409, 'A selected category is already in this search. Refresh the list.');
+
+                const expectedFamily = selectionWindowOpen ? null : baseFamily;
+                const availableRates = await searchRates(conn, ride);
+                const policy = await loadFarePolicy(conn);
+                const previewPromotion = await offers.riderFarePreview(conn, ride);
+                const additions = [];
+                for (const quote of quotes) {
+                    const rate = availableRates.find(value => category(value.Vehicle_Type) === quote.snapshot.vehicle_type);
+                    const rateFamily = String(rate?.Search_Family || '').trim().toLowerCase();
+                    if (!rate || (selectionWindowOpen ? rateFamily === baseFamily : rateFamily !== expectedFamily))
+                        throw fail(409, 'Choose categories available in this search stage.');
+                    if (!quote.route || !Number.isFinite(Number(quote.route.km)) || quote.route.km > Number(rate.Maximum_Distance ?? 9999.99))
+                        throw fail(409, 'This category is no longer available.');
+                    const snapshot = await preview(conn, ride, rate, quote.route, policy, previewPromotion);
+                    if (JSON.stringify(snapshot) !== JSON.stringify(quote.snapshot))
+                        throw fail(409, 'A category fare changed. Review the updated fares.');
+                    additions.push(snapshot);
+                }
+                selected.push(...additions);
                 await conn.query(
-                    'UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=?,Search_Revision=Search_Revision+1 WHERE Ride_ID_Pk=?',
-                    [JSON.stringify(selected), deadline, rideId]
+                    'UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=TIMESTAMPDIFF(SECOND,CreatedAt,NOW())+?,Search_Revision=Search_Revision+1 WHERE Ride_ID_Pk=? AND Ride_Status=\'Requested\' AND Driver_ID_Fk IS NULL',
+                    [JSON.stringify(selected), SEARCH_DURATION_SECONDS, rideId]
                 );
+                const [[updated]] = await conn.query('SELECT Search_Next_Prompt_Seconds,Search_Revision FROM ride_history WHERE Ride_ID_Pk=?', [rideId]);
                 await conn.commit();
                 open = false;
                 return {
                     ride: {
                         ...ride,
                         Search_Categories: selected,
-                        Search_Next_Prompt_Seconds: deadline,
-                        Search_Revision: quote.revision + 1
+                        Search_Next_Prompt_Seconds: updated.Search_Next_Prompt_Seconds,
+                        Search_Revision: updated.Search_Revision
                     },
-                    already_added: false
+                    already_added: false,
+                    added: additions
                 };
             } finally {
                 await release(conn, open);

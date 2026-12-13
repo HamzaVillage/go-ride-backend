@@ -18,11 +18,11 @@ async function tickSearches(conn, io, state) {
     for (const ride of rides) {
         try {
             const selected = rideCategories(ride);
-            const isCarSearch = searchFamily(ride.Vehicle_Type) === 'car';
-            const hasAlternativeFamily = selected.some(item => searchFamily(item.vehicle_type) !== 'car');
+            const baseFamily = searchFamily(selected[0]);
+            const hasCrossFamilyCategory = selected.some(item => searchFamily(item) !== baseFamily);
             const nextPrompt = Number(ride.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
-            const selectionDeadline = nextPrompt + SEARCH_SELECTION_GRACE_SECONDS;
-            if (isCarSearch && !hasAlternativeFamily && Number(ride.Search_Age_Seconds) >= selectionDeadline) {
+            const selectionDeadline = nextPrompt + (hasCrossFamilyCategory ? 0 : SEARCH_SELECTION_GRACE_SECONDS);
+            if (Number(ride.Search_Age_Seconds) >= selectionDeadline) {
                 const [result] = await conn.query(
                     "UPDATE ride_history SET Ride_Status='Cancelled',Cancelled_By='System',Cancellation_Reason='SEARCH_SELECTION_TIMEOUT' WHERE Ride_ID_Pk=? AND Ride_Status='Requested' AND Driver_ID_Fk IS NULL",
                     [ride.Ride_ID_Pk]

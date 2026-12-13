@@ -34,20 +34,19 @@ function getSearchState(ride, config) {
     const stage = age < SEARCH_STAGE_SECONDS ? 0 : age < SEARCH_STAGE_SECONDS * 2 ? 1 : 2;
     const nextPrompt = Number(ride.Search_Next_Prompt_Seconds ?? SEARCH_DURATION_SECONDS);
     if (!Number.isSafeInteger(nextPrompt) || nextPrompt < SEARCH_DURATION_SECONDS) throw new Error('Invalid search prompt deadline');
-    const isCarSearch = searchFamily(ride.Vehicle_Type) === 'car';
-    const hasAlternativeFamily = rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car');
-    const expansionAvailable = isCarSearch && !hasAlternativeFamily && age >= nextPrompt;
+    const selected = rideCategories(ride);
+    const baseFamily = searchFamily(selected[0]);
+    const hasCrossFamilyCategory = selected.some(item => searchFamily(item) !== baseFamily);
+    const expansionAvailable = !hasCrossFamilyCategory && age >= nextPrompt;
     return {
         radius_km: stage === 0 ? config.minRadiusKm : stage === 1 ? Math.min(config.maxRadiusKm, config.minRadiusKm * 2) : config.maxRadiusKm,
         min_radius_km: config.minRadiusKm, max_radius_km: config.maxRadiusKm,
-        stage, remaining_seconds: isCarSearch
-            ? hasAlternativeFamily
-                ? Math.max(0, nextPrompt - age)
-                : Math.max(0, (age < nextPrompt ? nextPrompt : nextPrompt + SEARCH_SELECTION_GRACE_SECONDS) - age)
-            : 0,
+        stage, remaining_seconds: hasCrossFamilyCategory
+            ? Math.max(0, nextPrompt - age)
+            : Math.max(0, (age < nextPrompt ? nextPrompt : nextPrompt + SEARCH_SELECTION_GRACE_SECONDS) - age),
         duration_seconds: SEARCH_DURATION_SECONDS, exhausted: false,
         expansion_available: expansionAvailable, revision: Number(ride.Search_Revision || 0),
-        selected_categories: rideCategories(ride),
+        selected_categories: selected,
     };
 }
 const presenceTtlMs = positiveSetting('DRIVER_PRESENCE_TTL_SECONDS', 45, 300) * 1000;
