@@ -109,7 +109,8 @@ alone does not replace running code. For car searches, Mini/AC/Premium variants
 can be added immediately. At three minutes, Bike/Rickshaw categories become
 available for one minute. The search auto-cancels server-side if no Bike or
 Rickshaw category is added by then, even if the rider closes the app. Adding
-either family keeps the request active until acceptance or explicit cancellation.
+any category restarts its three-minute timer. Adding either cross-vehicle family
+keeps the request active until acceptance or explicit cancellation.
 The mobile client verifies legacy ride_search_exhausted socket
 events against the authenticated search-status endpoint before dismissing a
 search; Requested searches and verification failures remain on screen. A ride

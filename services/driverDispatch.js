@@ -37,11 +37,14 @@ function getSearchState(ride, config) {
     const isCarSearch = searchFamily(ride.Vehicle_Type) === 'car';
     const hasAlternativeFamily = rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car');
     const expansionAvailable = isCarSearch && !hasAlternativeFamily && age >= nextPrompt;
-    const selectionWindowOpen = isCarSearch && !hasAlternativeFamily;
     return {
         radius_km: stage === 0 ? config.minRadiusKm : stage === 1 ? Math.min(config.maxRadiusKm, config.minRadiusKm * 2) : config.maxRadiusKm,
         min_radius_km: config.minRadiusKm, max_radius_km: config.maxRadiusKm,
-        stage, remaining_seconds: selectionWindowOpen ? Math.max(0, (age < nextPrompt ? nextPrompt : nextPrompt + SEARCH_SELECTION_GRACE_SECONDS) - age) : 0,
+        stage, remaining_seconds: isCarSearch
+            ? hasAlternativeFamily
+                ? Math.max(0, nextPrompt - age)
+                : Math.max(0, (age < nextPrompt ? nextPrompt : nextPrompt + SEARCH_SELECTION_GRACE_SECONDS) - age)
+            : 0,
         duration_seconds: SEARCH_DURATION_SECONDS, exhausted: false,
         expansion_available: expansionAvailable, revision: Number(ride.Search_Revision || 0),
         selected_categories: rideCategories(ride),

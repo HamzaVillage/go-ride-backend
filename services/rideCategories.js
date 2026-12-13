@@ -170,10 +170,11 @@ function createRideCategoryService({
                     await getSearchConfig(conn)
                 );
                 const age = Number(ride.Search_Age_Seconds);
+                const nextPrompt = Number(ride.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
+                const hasAlternativeFamily = rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car');
                 const familyWindowOpen = searchFamily(ride.Vehicle_Type) === 'car' &&
-                    (age < SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS) &&
-                    (age < SEARCH_DURATION_SECONDS || search.expansion_available ||
-                        rideCategories(ride).some(item => searchFamily(item.vehicle_type) !== 'car'));
+                    age < nextPrompt + SEARCH_SELECTION_GRACE_SECONDS &&
+                    (age < nextPrompt || search.expansion_available || hasAlternativeFamily);
                 if (!familyWindowOpen)
                     throw fail(409, 'This search is no longer accepting additional categories.');
                 const selected = rideCategories(ride);
@@ -185,7 +186,7 @@ function createRideCategoryService({
                     };
                 let rates = (await searchRates(conn, ride)).filter(
                     (rate) =>
-                        (age < SEARCH_DURATION_SECONDS
+                        ((age < nextPrompt && !hasAlternativeFamily)
                             ? String(rate.Search_Family || '').toLowerCase() === 'car'
                             : String(rate.Search_Family || '').toLowerCase() !== 'car') &&
                         !selected.some(
@@ -232,9 +233,12 @@ function createRideCategoryService({
                         409,
                         'Your search changed. Refresh the category list.'
                     );
+                const freshAge = Number(fresh.Search_Age_Seconds);
+                const freshPrompt = Number(fresh.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
+                const freshHasAlternative = rideCategories(fresh).some(item => searchFamily(item.vehicle_type) !== 'car');
                 rates = (await searchRates(conn, fresh)).filter(
                     (rate) =>
-                        (age < SEARCH_DURATION_SECONDS
+                        ((freshAge < freshPrompt && !freshHasAlternative)
                             ? String(rate.Search_Family || '').toLowerCase() === 'car'
                             : String(rate.Search_Family || '').toLowerCase() !== 'car') &&
                         !selected.some(
@@ -294,7 +298,8 @@ function createRideCategoryService({
                 open = true;
                 const ride = await owned(conn, userId, rideId, true);
                 const age = Number(ride.Search_Age_Seconds);
-                if (searchFamily(ride.Vehicle_Type) === 'car' && age >= SEARCH_DURATION_SECONDS + SEARCH_SELECTION_GRACE_SECONDS)
+                const nextPrompt = Number(ride.Search_Next_Prompt_Seconds || SEARCH_DURATION_SECONDS);
+                if (searchFamily(ride.Vehicle_Type) === 'car' && age >= nextPrompt + SEARCH_SELECTION_GRACE_SECONDS)
                     throw fail(409, 'The one-minute category selection time has ended.');
                 const selected = rideCategories(ride);
                 if (
@@ -324,9 +329,10 @@ function createRideCategoryService({
                         category(value.Vehicle_Type) ===
                         quote.snapshot.vehicle_type
                 );
+                const hasAlternativeFamily = selected.some(item => searchFamily(item.vehicle_type) !== 'car');
                 if (searchFamily(ride.Vehicle_Type) === 'car' &&
-                    ((age < SEARCH_DURATION_SECONDS && String(rate?.Search_Family || '').toLowerCase() !== 'car') ||
-                     (age >= SEARCH_DURATION_SECONDS && String(rate?.Search_Family || '').toLowerCase() === 'car')))
+                    ((age < nextPrompt && !hasAlternativeFamily && String(rate?.Search_Family || '').toLowerCase() !== 'car') ||
+                     ((age >= nextPrompt || hasAlternativeFamily) && String(rate?.Search_Family || '').toLowerCase() === 'car')))
                     throw fail(409, 'Choose a category from the current search stage.');
                 if (
                     !rate ||
@@ -347,9 +353,9 @@ function createRideCategoryService({
                         'The category fare changed. Review the updated price.'
                     );
                 selected.push(snapshot);
-                // Keep the original 3-minute prompt. The server gives the rider
-                // one fixed minute to add the rickshaw category.
-                const deadline = Number(ride.Search_Next_Prompt_Seconds || 180);
+                // Every accepted category restarts the server-side 3-minute
+                // search window; the grace minute starts after this deadline.
+                const deadline = age + SEARCH_DURATION_SECONDS;
                 await conn.query(
                     'UPDATE ride_history SET Search_Categories=?,Search_Next_Prompt_Seconds=?,Search_Revision=Search_Revision+1 WHERE Ride_ID_Pk=?',
                     [JSON.stringify(selected), deadline, rideId]
