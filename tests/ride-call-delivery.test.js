@@ -43,6 +43,15 @@ test('APNs topic configuration errors do not delete valid device tokens', async 
     await push(incoming()); assert.equal(deletes.length, 0);
     reason = 'BadDeviceToken'; await push(incoming()); assert.deepEqual(deletes, [['ios', 'v']]);
 });
+test('answering on one device cancels ringing only on the other devices', async () => {
+    const sent = [];
+    const push = createRideCallPush({query: async () => [[
+        {device_id: 'answered-device', user_id: 21, platform: 'android', fcm_token: 'answer-fcm'},
+        {device_id: 'other-device', user_id: 21, platform: 'android', fcm_token: 'other-fcm'},
+    ]]}, {firebase: () => ({messaging: () => ({send: async message => {sent.push(message);}})})});
+    await push({rooms: ['user:21'], except: 'answered-socket', exclude_device_id: 'answered-device', event: 'ride_call:ended', data: {call_id: incoming().data.call_id, reason: 'answered_elsewhere'}});
+    assert.deepEqual(sent.map(message => message.token), ['other-fcm']);
+});
 test('missing Apple credentials returns an explicit setup status without any network request', async () => {
     const send = createVoipSender({env: {}, connect: () => {throw new Error('must not contact APNs');}});
     assert.deepEqual(await send('token', true, {}), {skipped: 'APNS_NOT_CONFIGURED'});

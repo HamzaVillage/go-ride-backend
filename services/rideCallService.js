@@ -141,7 +141,9 @@ function createRideCallService(pool, {enabled = isCallingEnabled, iceServers = c
                 call.callee_socket_id = socketId; call.state = 'connecting'; call.expires_at_ms = ctx.now + 25000;
                 call.caller_seen_ms = ctx.now; call.callee_seen_ms = ctx.now;
                 emit(ctx, call.caller_socket_id, 'accepted', {call_id, description: answer});
-                ctx.events.push({rooms: [`user:${call.callee_user_id}`], except: socketId, event: 'ride_call:ended', data: {call_id, reason: 'answered_elsewhere'}});
+                ctx.events.push({rooms: [`user:${call.callee_user_id}`], except: socketId,
+                    exclude_device_id: typeof data.device_id === 'string' && /^[a-zA-Z0-9_-]{16,64}$/.test(data.device_id) ? data.device_id : null,
+                    event: 'ride_call:ended', data: {call_id, reason: 'answered_elsewhere'}});
             } else if (kind === 'ice') {
                 if (side === 'callee' && !call.callee_socket_id) throw error('CALL_STATE', 'Accept the call before sending audio candidates.', 409);
                 const candidate = data.candidate;

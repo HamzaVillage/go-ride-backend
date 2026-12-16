@@ -47,9 +47,9 @@ function createRideCallPush(pool, {firebase, sendVoip = createVoipSender(), log 
         const incoming = notification.event === 'ride_call:incoming';
         const userIds = notification.rooms.filter(room => /^user:[1-9]\d*$/.test(room)).map(room => room.slice(5));
         if (!userIds.length) return;
-        const [devices] = await pool.query('SELECT * FROM ride_call_devices WHERE user_id IN (?) AND updated_at > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 60 DAY)', [userIds]);
+        const [devices] = await pool.query('SELECT * FROM ride_call_devices WHERE user_id IN (?)', [userIds]);
         const data = notification.data;
-        await Promise.allSettled(devices.map(async device => {
+        await Promise.allSettled(devices.filter(device => device.device_id !== notification.exclude_device_id).map(async device => {
             const payload = {event: incoming ? 'ride_call_incoming' : 'ride_call_ended', uuid: data.call_id, call_id: data.call_id, ride_id: data.ride_id || '',
                 peer_name: data.peer_name || 'GoRide call', recipient_user_id: String(device.user_id), expires_at_ms: Number(data.expires_at_ms || Date.now()), reason: data.reason || ''};
             try {

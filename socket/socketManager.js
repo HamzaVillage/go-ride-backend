@@ -37,7 +37,7 @@ function initSocket(server) {
         let target = io.to(notification.rooms);
         if (notification.except) target = target.except(notification.except);
         target.emit(notification.event, notification.data);
-        if (!notification.except) void pushCall(notification).catch(err => console.error('Call push unavailable:', err.code || 'PUSH_ERROR'));
+        if (!notification.except || notification.exclude_device_id) void pushCall(notification).catch(err => console.error('Call push unavailable:', err.code || 'PUSH_ERROR'));
     }});
     const stopCallingCleanup = startCallingCleanup(rideCalls);
     server.on('close', stopCallingCleanup);
