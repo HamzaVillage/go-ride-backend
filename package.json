@@ -7,6 +7,7 @@
   "type": "commonjs",
   "main": "index.js",
   "scripts": {
+    "setup:ride-calls": "node scripts/configureRideCalls.js",
     "setup:admin-auth": "node scripts/configureAdminAuth.js",
     "test": "node --test tests/*.test.js",
     "start": "nodemon Server.js",

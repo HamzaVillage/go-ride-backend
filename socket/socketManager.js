@@ -10,6 +10,10 @@ const presenceTtlSeconds = Math.ceil(presenceTtlMs / 1000);
 
 const { createRideChatService } = require('../services/rideChatService');
 const rideChat = createRideChatService(pool);
+const {createRideCallService, startCallingCleanup} = require('../services/rideCallService');
+const {registerRideCallRealtime} = require('../services/rideCallRealtime');
+const {createCallDeviceService} = require('../services/rideCallDevices');
+const {createRideCallPush} = require('../services/rideCallPush');
 
 let io;
 
@@ -26,6 +30,17 @@ function initSocket(server) {
         pingTimeout: 20000,
         connectTimeout: 45000,
     });
+
+    const callDevices = createCallDeviceService(pool);
+    const pushCall = createRideCallPush(pool, {firebase: () => require('../services/pushNotificationService').getFirebaseAdmin()});
+    const rideCalls = createRideCallService(pool, {publish: notification => {
+        let target = io.to(notification.rooms);
+        if (notification.except) target = target.except(notification.except);
+        target.emit(notification.event, notification.data);
+        if (!notification.except) void pushCall(notification).catch(err => console.error('Call push unavailable:', err.code || 'PUSH_ERROR'));
+    }});
+    const stopCallingCleanup = startCallingCleanup(rideCalls);
+    server.on('close', stopCallingCleanup);
 
     // ── Authentication Middleware (JWT or share_token for viewers) ──
     io.use(async (socket, next) => {
@@ -91,6 +106,7 @@ function initSocket(server) {
         }
 
         require('../services/cityToCityRealtime').registerCityToCityRealtime(socket,pool);
+        registerRideCallRealtime(socket, rideCalls, callDevices);
 
         // Separate authorized chat rooms: arbitrary ride:join cannot expose chat.
         socket.on('ride_chat:subscribe', async (data, reply) => {

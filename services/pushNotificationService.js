@@ -199,6 +199,7 @@ async function sendSilentLocationPing(token, targetUserId, requesterId = null) {
 }
 
 module.exports = {
+    getFirebaseAdmin,
     getFcmTokenForUser,
     getFcmTokenForDriver,
     sendPushToDevice,

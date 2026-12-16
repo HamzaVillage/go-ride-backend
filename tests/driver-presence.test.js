@@ -28,6 +28,10 @@ async function fixture({ oldDues = false, walletBalance = 1000, status = 'active
         '../services/platformFee': require('../services/platformFee'),
         '../services/rideCompletionSettlement': require('../services/rideCompletionSettlement'),
         '../services/rideChatService': require('../services/rideChatService'),
+        '../services/rideCallService': {createRideCallService: () => ({}), startCallingCleanup: () => () => {}},
+        '../services/rideCallRealtime': {registerRideCallRealtime() {}},
+        '../services/rideCallDevices': {createCallDeviceService: () => ({})},
+        '../services/rideCallPush': {createRideCallPush: () => async () => {}},
         '../services/redisCache': require('../services/redisCache'),
         'socket.io': { Server }, jsonwebtoken: {},
         '../db/Connect_Db': { getConnection: async () => {
@@ -42,7 +46,7 @@ async function fixture({ oldDues = false, walletBalance = 1000, status = 'active
         return dependencies[id];
     }, console: { log() {}, warn() {}, error() {} } };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../socket/socketManager.js'), 'utf8'), context);
-    context.module.exports.initSocket({});
+    context.module.exports.initSocket({on() {}});
     const socket = {
         id: 'mock-driver', connected: true, user: { userId: 10, phone: 'mock' }, data: {},
         async join(room) { rooms.add(room); }, async leave(room) { rooms.delete(room); },
