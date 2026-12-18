@@ -61,23 +61,7 @@ function createAdminDirectoriesService(pool) {
                 order: 'u.User_ID_Pk DESC', normalize: row => ({ ...row, trips: Number(row.trips || 0), joined_at: row.joined_at == null ? null : Number(row.joined_at) }),
             }, options);
         },
-        async support(query = {}) {
-            // Complaint deployments predate the schema dump; only use verified, allowlisted metadata.
-            const options = filters(query, ['c.full_name', 'c.mobile_number', 'c.category', 'c.issue_description', 'CAST(c.user_id AS CHAR)'], [], "'submitted'");
-            const [columns] = await pool.query('SHOW COLUMNS FROM complaints');
-            const available = new Set(columns.map(column => column.Field));
-            const id = ['id', 'complaint_id', 'Complaint_ID_Pk'].find(column => available.has(column));
-            if (!id) throw new Error('Unsupported complaints schema');
-            const date = ['created_at', 'CreatedAt', 'created_on', 'submitted_at'].find(column => available.has(column));
-            const status = ['status', 'complaint_status'].find(column => available.has(column));
-            return readPage(pool, {
-                key: 'queries', from: 'complaints c',
-                columns: `c.${id} AS id, c.user_id, c.full_name AS name, c.mobile_number AS phone, c.category,
-                    c.issue_description AS message, ${status ? `c.${status}` : "'submitted'"} AS status,
-                    ${date ? `UNIX_TIMESTAMP(c.${date}) * 1000` : 'NULL'} AS created_at`,
-                order: `c.${id} DESC`, normalize: row => ({ ...row, created_at: row.created_at == null ? null : Number(row.created_at) }),
-            }, options);
-        },
+        support: require('./adminSupport').createAdminSupport(pool).list,
     };
 }
 module.exports = { createAdminDirectoriesService };

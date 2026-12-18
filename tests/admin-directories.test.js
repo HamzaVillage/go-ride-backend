@@ -6,7 +6,7 @@ function fixture({ empty = false, fail = false, driverId = null, columns = ['id'
     const query = async (sql, params) => {
         queries.push({ sql, params });
         assert.doesNotMatch(sql, /\b(INSERT|UPDATE|DELETE|ALTER|CREATE)\b/i);
-        if (sql.startsWith('SHOW')) return [columns.map(Field => ({ Field }))];
+        if (sql.includes('information_schema.columns')) return [columns.map(col => ({ tbl:'complaints',col }))];
         if (fail) throw new Error('private database failure');
         if (sql.startsWith('SELECT COUNT')) return [[{ total: empty ? 0 : '21' }]];
         return [empty ? [] : [{ id: 7, driver_id: driverId, fare: '120.50', rider: null, driver: null, trips: '3', joined_at: null, ride_at: '1794000000000', created_at: '1794000000000' }]];
