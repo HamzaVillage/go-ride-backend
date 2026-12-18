@@ -69,7 +69,7 @@ function createAdminRouter(pool, { backup } = {}) {
     router.get('/rides', respond(req => directories.rides(req.query,req.access.franchise?.id)));
     router.get('/riders', respond(req => directories.riders(req.query,req.access.franchise?.id)));
     router.get('/support', respond(req => directories.support(req.query)));
-    router.get('/overview', respond(req => overview.get(req.query,req.access.franchise)));
+    router.get('/overview', respond(req => overview.get(req.query,req.access)));
     router.get('/drivers/:driverId/wallet', respond(req => service.wallet(req.params.driverId, req.query)));
     router.post('/drivers/:driverId/topups', respond(req => service.topup(req.params.driverId, req.user.employeeId, req.body, req.get('Idempotency-Key'))));
     return router;

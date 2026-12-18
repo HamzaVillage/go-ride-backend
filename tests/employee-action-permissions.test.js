@@ -64,7 +64,7 @@ test("all 17 numeric codes match the supplied catalog and legacy aliases still w
 test("role grants union actions while all-zero assignments give no screen access", async () => {
   const f = poolFor([
     grant("03", { can_view: 1 }),
-    grant("drivers", { can_edit: 1 }),
+    grant("drivers", { can_view: 1, can_edit: 1 }),
     grant("11"),
   ]);
   const a = await getAccess(f.conn, 7);
@@ -282,4 +282,19 @@ test("delete-only employee access cannot modify profile fields through a soft-de
     }),
     { status: 403 },
   );
+});
+
+test("a hidden write bit cannot borrow View from a different assignment", async () => {
+  const access = await getAccess(poolFor([
+    grant("03", { can_view: 1 }),
+    grant("drivers", { can_edit: 1 }),
+  ]).conn, 7);
+  assert.throws(() => requirePermission(access, "drivers", "can_edit"), { status: 403 });
+});
+test("employee editors cannot reset another employee's login", async () => {
+  const f = poolFor([grant("10", { can_view: 1, can_edit: 1 })]);
+  f.conn.beginTransaction = f.conn.rollback = async () => {};
+  await assert.rejects(createEmployeeService(f.pool).saveEmployee(8, 7, {
+    version: 1, password: "fixture-password"
+  }), {status:403});
 });

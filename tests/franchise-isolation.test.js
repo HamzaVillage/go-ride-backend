@@ -29,6 +29,8 @@ test('assigned franchise constrains the same role, removes global administration
 });
 test('global staff keep role-based access and super administrators are not franchise-limited',async()=>{
  const global=await getAccess(fixture({franchiseId:null}).conn,1);assert.equal(global.franchise,null);assert.ok(global.functions.includes('offers'));
+ assert.ok(!global.functions.includes('franchise_members'));
+ assert.equal(global.permissions.franchises.can_add,false);
  const root=await getAccess(fixture({root:true}).conn,1);assert.equal(root.is_super_admin,true);assert.ok(root.functions.includes('settings'));
 });
 test('inactive or removed assigned franchises fail closed rather than falling back to global access',async()=>{
@@ -83,7 +85,7 @@ test('every dashboard dataset shares one franchise snapshot and separates fares,
   if(sql.includes('FROM ride_history') && sql.includes(' AS status,'))return [{status:'completed',count:2,gross_fare:1000,platform_fees:100}];
   return [];
  }});
- const data=await createAdminOverviewService(f.pool).get({days:'7'},{id:7,name:'Karachi Central',city:'Karachi'});
+ const data=await createAdminOverviewService(f.pool).get({days:'7'},{permissions:Object.fromEntries(['overview','drivers','riders','rides'].map(code=>[code,{can_view:true}])),franchise:{id:7,name:'Karachi Central',city:'Karachi'}});
  assert.equal(data.accounts.total_drivers,2);assert.equal(data.rides.total,2);
  assert.equal(data.rides.gross_fare,1000);assert.equal(data.rides.platform_fees,100);assert.equal(data.rides.driver_earnings,900);
  const reads=f.calls.filter(c=>c.sql.startsWith('SELECT'));

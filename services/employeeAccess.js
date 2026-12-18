@@ -50,12 +50,12 @@ function screenKey(value) {
   return null;
 }
 function can(access, screen, action = "can_view") {
-  return Boolean(
-    access?.is_super_admin || access?.permissions?.[screen]?.[action],
-  );
+  if (access?.is_super_admin === true) return true;
+  const grant = access?.permissions?.[screen];
+  return grant?.can_view === true && grant[action] === true;
 }
 function requirePermission(access, screen, action = "can_view") {
-  if (!can(access, screen, "can_view") || !can(access, screen, action))
+  if (!can(access, screen, action))
     throw fail(
       403,
       `Your role does not allow ${action.replace("can_", "")} on this screen.`,
@@ -109,12 +109,12 @@ async function getAccess(conn, employeeId, { lock = false } = {}) {
         JOIN employee_role r ON r.role_id = a.role_id AND r.is_active = 1 AND r.is_deleted = 0
         JOIN assign_role_function af ON af.role_id = r.role_id AND af.is_active = 1 AND af.is_deleted = 0
         JOIN employee_function f ON f.function_id = af.function_id AND f.is_active = 1 AND f.is_deleted = 0
-        WHERE a.emp_id = ? AND a.is_active = 1 AND a.is_deleted = 0${locking}`,
+        WHERE a.emp_id = ? AND a.is_active = 1 AND a.is_deleted = 0 AND af.can_view = 1${locking}`,
     [employee.emp_id],
   );
   for (const row of functions) {
     const code = screenKey(row.function_code);
-    if (!code) continue;
+    if (!code || Number(row.can_view) !== 1) continue;
     const grant = (permissions[code] ||= Object.fromEntries(
       ACTIONS.map((action) => [action, false]),
     ));
@@ -131,14 +131,16 @@ async function getAccess(conn, employeeId, { lock = false } = {}) {
     }
     // Franchise profiles are managed centrally. Staff can view their own profile.
     if (permissions.franchises) for (const a of ACTIONS.slice(1)) permissions.franchises[a] = false;
+  } else {
+    // Member operations require an assigned franchise for non-superadmins.
+    delete permissions.franchise_members;
+    if (permissions.franchises) permissions.franchises.can_add = false;
   }
   return {
     franchise,
     is_super_admin: false,
     employee_id: Number(employee.emp_id),
-    functions: Object.keys(permissions).filter(
-      (code) => permissions[code].can_view,
-    ),
+    functions: Object.keys(permissions),
     permissions,
   };
 }

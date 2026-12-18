@@ -15,7 +15,7 @@ function fixture({empty=false,fail=false}={}) {
         if(sql.includes('FROM ride_history'))return [empty?[]:[{status:'completed',count:'4',gross_fare:'300.75',platform_fees:'30.07'},{status:'cancelled',count:2,gross_fare:0,platform_fees:0},{status:'requested',count:1,gross_fare:0,platform_fees:0}]];
         throw new Error(`Unexpected SQL: ${sql}`);
     }};
-    return {state,service:createAdminOverviewService({getConnection:async()=>conn},{now:()=>now})};
+    return {state,service:{get:(query,access={is_super_admin:true})=>createAdminOverviewService({getConnection:async()=>conn},{now:()=>now}).get(query,access)}};
 }
 test('overview separates all-time account counts and period ride totals',async()=>{
     const f=fixture();const result=await f.service.get({days:'7'});
@@ -46,4 +46,30 @@ test('empty overview returns finite zeroes and a complete daily series',async()=
 });
 test('query failures roll back read snapshot and always release',async()=>{
     const f=fixture({fail:true});await assert.rejects(f.service.get(),/private database error/);assert.equal(f.state.committed,false);assert.equal(f.state.rolledBack,true);assert.equal(f.state.released,true);
+});
+
+test('overview skips unauthorized tables and omits restricted metrics', async () => {
+    const access = (...screens) => ({ permissions: Object.fromEntries(
+        ['overview', ...screens].map(code => [code, {can_view:true}])
+    ) });
+    const f = fixture();
+    await assert.rejects(f.service.get({}, {permissions:{}}), {status:403});
+    const empty = await f.service.get({}, access());
+    assert.deepEqual(empty.accounts, {});
+    assert.equal(f.state.queries.length, 0);
+    for (const [screen, forbidden] of [
+        ['drivers', /FROM users|FROM ride_history/],
+        ['riders', /FROM drivers|FROM ride_history/],
+        ['rides', /FROM users|FROM drivers/],
+    ]) {
+        const {service,state} = fixture();
+        const data = await service.get({}, access(screen));
+        for (const {sql} of state.queries) assert.doesNotMatch(sql, forbidden);
+        assert.equal('total_users' in data.accounts, false);
+        assert.equal('total_riders' in data.accounts, screen === 'riders');
+        assert.equal('driver_statuses' in data.accounts, screen === 'drivers');
+        assert.equal('driver_cities' in data, screen === 'drivers');
+        for (const field of ['rides','recent_rides','daily'])
+            assert.equal(field in data, screen === 'rides');
+    }
 });

@@ -63,3 +63,17 @@ unit tests passed, and 50 distinct targeted mocked browser checks passed across
 permissions, employee management, offers, settings, wallets, driver registration,
 profile edits, top-ups, notifications and admin operations. The production admin
 build passed. The matrix was visually inspected at desktop and 390px mobile widths.
+
+## Dashboard and effective grants
+
+17 is OTP Code. Overview requires its own View grant. Riders View adds the
+rider count, Drivers View adds fleet status and cities, and Rides View adds
+activity, recent rides, fares and earnings. Total users across account types
+is restricted to super administrators. An Overview without metrics links to
+the employee’s allowed screens. Without Overview the first permitted screen
+opens directly. The server skips unauthorized metric queries.
+
+A role assignment must grant View itself before its write flags can contribute
+to the union. Changing visible screens clears cached server records. Only super
+administrators may reset another employee’s password or create a franchise.
+Franchise member operations require a franchise assignment for employees.

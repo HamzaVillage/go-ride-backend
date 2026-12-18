@@ -259,7 +259,7 @@ function memberFixture({
         return [
           [
             {
-              emp_id: 7,
+              emp_id: 7, franchise_id: missingScope || superadmin ? null : 5,
               account_type: superadmin ? "superadmin" : "employee",
               is_active: 1,
               is_deleted: 0,
@@ -345,7 +345,7 @@ test("duplicate accounts, reused request keys and inactive franchises never crea
     { inactive: true },
   ]) {
     const f = memberFixture(config);
-    await assert.rejects(f.service.create(7, memberBody), { status: 409 });
+    await assert.rejects(f.service.create(7, memberBody), { status: config.inactive ? 403 : 409 });
     assert.equal(
       f.state.queries.some((q) => q.sql.startsWith("INSERT")),
       false,

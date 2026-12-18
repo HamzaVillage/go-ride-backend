@@ -347,6 +347,8 @@ function createEmployeeService(pool) {
               403,
               "Only a super administrator can assign roles or administrator access.",
             );
+          if (id && Number(id) !== Number(actor) && !access.is_super_admin && hash)
+            throw fail(403, "Only a super administrator can reset another employee’s password.");
           let employeeId;
           if (id) {
             const row = await locked(
@@ -457,6 +459,7 @@ function createEmployeeService(pool) {
         );
         const grants = new Map();
         for (const assignment of assignments) {
+          if (Number(assignment.can_view) !== 1) continue;
           const key = Number(assignment.role_id);
           if (!grants.has(key)) grants.set(key, []);
           grants.get(key).push({

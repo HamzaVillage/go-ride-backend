@@ -4,6 +4,10 @@
 
 Requires the same signed admin JWT as the driver APIs. Supported periods are `days=1` (today), `7`, and `30`; default is 7. Other values return 400. The endpoint is read-only and does not require a database migration.
 
+## Access
+
+Overview View is required. The response omits fields outside the current employee’s active grants. Riders View enables the rider count. Drivers View enables driver counts, status and cities. Rides View enables rides, daily series, recent ride records and revenue. Only super administrators receive the all-account count. A role with Overview alone receives the reporting range and an empty accounts object. Franchise filters apply to every permitted query.
+
 ## Metrics
 
 - `accounts.total_users`: every non-deleted user account, including staff/admin, riders, and linked driver accounts.
