@@ -128,6 +128,7 @@ async function getAccess(conn, employeeId, { lock = false } = {}) {
     const allowed = new Set(['overview','rides','drivers','riders','franchises','franchise_members']);
     for (const code of Object.keys(permissions)) {
       if (!allowed.has(code)) delete permissions[code];
+      else permissions[code].can_delete = false;
     }
     // Franchise profiles are managed centrally. Staff can view their own profile.
     if (permissions.franchises) for (const a of ACTIONS.slice(1)) permissions.franchises[a] = false;

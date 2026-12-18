@@ -79,6 +79,19 @@ function createAdminOverviewService(pool, {now = () => Date.now()} = {}) {
                 WHERE r.Ride_Date >= FROM_UNIXTIME(?) AND r.Ride_Date < FROM_UNIXTIME(?)
                 ${franchise ? 'AND d.Franchiser_ID_FK=?' : ''}
                 ORDER BY r.Ride_Date DESC, r.Ride_ID_Pk DESC LIMIT 8`,params);
+            if (franchise && drivers) {
+                const [earnings] = await conn.query(`SELECT d.id, d.full_name AS name,
+                    COUNT(*) AS completed_rides,
+                    SUM(COALESCE(r.Fare, 0) - COALESCE(r.Organization_Fee, 0)) AS earnings
+                    FROM ride_history r JOIN drivers d ON d.id = r.Driver_ID_Fk
+                    WHERE r.Ride_Date >= FROM_UNIXTIME(?) AND r.Ride_Date < FROM_UNIXTIME(?)
+                    AND d.Franchiser_ID_FK = ? AND LOWER(TRIM(r.Ride_Status)) = 'completed'
+                    GROUP BY d.id, d.full_name ORDER BY earnings DESC, d.id ASC LIMIT 10`, params);
+                summary.top_drivers = earnings.map(row => ({
+                    id: Number(row.id), name: row.name || 'Unnamed driver',
+                    completed_rides: number(row.completed_rides), earnings: number(row.earnings),
+                }));
+            }
             await conn.commit(); started=false;
             const rideStatuses = Object.fromEntries(statuses.map(row=>[row.status,number(row.count)]));
             const totalRides = statuses.reduce((sum,row)=>sum+number(row.count),0);

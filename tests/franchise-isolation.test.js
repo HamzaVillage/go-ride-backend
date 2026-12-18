@@ -26,6 +26,8 @@ test('assigned franchise constrains the same role, removes global administration
  for(const screen of ['settings','employees','offers','city_to_city_drivers'])assert.throws(()=>requirePermission(a,screen),{status:403});
  assert.throws(()=>requirePermission(a,'franchises','can_edit'),{status:403});
  assert.doesNotThrow(()=>requirePermission(a,'drivers','can_edit'));
+ assert.doesNotThrow(()=>requirePermission(a,'franchise_members','can_add'));
+ for(const screen of a.functions) assert.throws(()=>requirePermission(a,screen,'can_delete'),{status:403});
 });
 test('global staff keep role-based access and super administrators are not franchise-limited',async()=>{
  const global=await getAccess(fixture({franchiseId:null}).conn,1);assert.equal(global.franchise,null);assert.ok(global.functions.includes('offers'));
@@ -81,6 +83,7 @@ test('every dashboard dataset shares one franchise snapshot and separates fares,
   if(sql.startsWith('SET ')||sql.startsWith('START '))return {};
   if(sql.includes('FROM users'))return [{total_users:3,total_riders:2}];
   if(sql.includes('FROM drivers') && sql.includes(' AS online'))return [{status:'active',count:2,online:1}];
+  if(sql.includes(' AS earnings'))return [{id:2,name:'Local driver',completed_rides:2,earnings:'900.00'}];
   if(sql.includes(' AS city,'))return [{city:'Karachi',count:2}];
   if(sql.includes('FROM ride_history') && sql.includes(' AS status,'))return [{status:'completed',count:2,gross_fare:1000,platform_fees:100}];
   return [];
@@ -89,7 +92,8 @@ test('every dashboard dataset shares one franchise snapshot and separates fares,
  assert.equal(data.accounts.total_drivers,2);assert.equal(data.rides.total,2);
  assert.equal(data.rides.gross_fare,1000);assert.equal(data.rides.platform_fees,100);assert.equal(data.rides.driver_earnings,900);
  const reads=f.calls.filter(c=>c.sql.startsWith('SELECT'));
- assert.equal(reads.length,6);for(const q of reads){assert.match(q.sql,/Franchiser_ID_FK/);assert.equal(q.params.at(-1),7);}
+ assert.deepEqual(data.top_drivers,[{id:2,name:'Local driver',completed_rides:2,earnings:900}]);
+ assert.equal(reads.length,7);for(const q of reads){assert.match(q.sql,/Franchiser_ID_FK/);assert.equal(q.params.at(-1),7);}
  assert.equal(f.commits,1);assert.equal(data.daily.length,7);
 });
 const valid={company_name:'Central',city:'Karachi',contact_person:'Manager',phone:'03001234567',email:'manager@example.test',status:'active'};
@@ -133,4 +137,15 @@ test('invalid franchise assignment rolls back without saving an employee or chan
  }});
  await assert.rejects(createEmployeeService(f.pool).saveEmployee(2,1,{version:1,name:'New name',franchise_id:99}),{status:400});
  assert.equal(f.rollbacks,1);assert.equal(f.commits,0);assert.equal(f.calls.some(c=>c.sql.startsWith('UPDATE')||c.sql.startsWith('INSERT')),false);
+});
+
+test('franchise staff cannot delete records through either mutation method', async () => {
+ for(const [method,body] of [['DELETE',undefined],['PATCH',{is_deleted:true}]]){
+  let status,next=false;
+  await createAccessMiddleware(fixture().pool,'drivers')(
+   {user:{employeeId:1},method,body,originalUrl:'/admin/drivers/7/profile'},
+   {status(code){status=code;return this;},json(){}},()=>{next=true;});
+  assert.equal(status,403);
+  assert.equal(next,false);
+ }
 });
