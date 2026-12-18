@@ -42,7 +42,6 @@ function createAdminFranchisesService(pool) {
                 await conn.beginTransaction();
                 const access=await getAccess(conn,actor,{lock:true});
                 requirePermission(access,'franchises','can_add');
-                if (!access.is_super_admin) throw fail(403,'Only a super administrator can create franchises.');
                 const [result]=await conn.query(`INSERT INTO franchiser (${Object.keys(data).join(',')}) VALUES (${Object.keys(data).map(()=>'?').join(',')})`,Object.values(data));
                 await conn.commit(); return {id:Number(result.insertId)};
             } catch(e) { await conn.rollback().catch(()=>{});throw e; } finally {conn.release();}

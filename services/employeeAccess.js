@@ -135,7 +135,6 @@ async function getAccess(conn, employeeId, { lock = false } = {}) {
   } else {
     // Member operations require an assigned franchise for non-superadmins.
     delete permissions.franchise_members;
-    if (permissions.franchises) permissions.franchises.can_add = false;
   }
   return {
     franchise,

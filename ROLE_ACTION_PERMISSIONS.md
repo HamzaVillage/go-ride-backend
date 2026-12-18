@@ -75,5 +75,6 @@ opens directly. The server skips unauthorized metric queries.
 
 A role assignment must grant View itself before its write flags can contribute
 to the union. Changing visible screens clears cached server records. Only super
-administrators may reset another employee’s password or create a franchise.
+administrators may reset another employee’s password. Global staff can create
+a franchise with Franchises View and Add.
 Franchise member operations require a franchise assignment for employees.

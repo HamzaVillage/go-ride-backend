@@ -7,12 +7,12 @@ const {createAdminDirectoriesService}=require('../services/adminDirectories');
 const {createAdminOverviewService}=require('../services/adminOverview');
 const {createEmployeeService}=require('../services/adminEmployees');
 const grants=['01','02','03','04','05','09','10','11','12','16'].map(function_code=>({function_code,can_view:1,can_add:1,can_edit:1,can_delete:1}));
-function fixture({root=false,franchiseId=7,status='active',respond}={}){
+function fixture({root=false,franchiseId=7,status='active',roleGrants=grants,respond}={}){
  const calls=[];let commits=0,rollbacks=0;
  const conn={release(){},beginTransaction:async()=>{},commit:async()=>{commits++;},rollback:async()=>{rollbacks++;},async query(sql,params=[]){
   calls.push({sql,params});
   if(sql.includes('FROM employee WHERE emp_id = ?') && sql.includes('account_type'))return [[{emp_id:1,account_type:root?'superadmin':'employee',is_active:1,is_deleted:0,franchise_id:franchiseId}]];
-  if(sql.includes('FROM assign_role a') && sql.includes('function_code'))return [grants];
+  if(sql.includes('FROM assign_role a') && sql.includes('function_code'))return [roleGrants];
   if(sql.startsWith('SELECT id,company_name,city,status FROM franchiser WHERE'))return [[{id:7,company_name:'Karachi Central',city:'Karachi',status}]];
   if(respond){const result=respond(sql,params);if(result!==undefined)return [result];}
   throw new Error('Unexpected query: '+sql);
@@ -32,7 +32,7 @@ test('assigned franchise constrains the same role, removes global administration
 test('global staff keep role-based access and super administrators are not franchise-limited',async()=>{
  const global=await getAccess(fixture({franchiseId:null}).conn,1);assert.equal(global.franchise,null);assert.ok(global.functions.includes('offers'));
  assert.ok(!global.functions.includes('franchise_members'));
- assert.equal(global.permissions.franchises.can_add,false);
+ assert.equal(global.permissions.franchises.can_add,true);
  const root=await getAccess(fixture({root:true}).conn,1);assert.equal(root.is_super_admin,true);assert.ok(root.functions.includes('settings'));
 });
 test('inactive or removed assigned franchises fail closed rather than falling back to global access',async()=>{
@@ -97,14 +97,21 @@ test('every dashboard dataset shares one franchise snapshot and separates fares,
  assert.equal(f.commits,1);assert.equal(data.daily.length,7);
 });
 const valid={company_name:'Central',city:'Karachi',contact_person:'Manager',phone:'03001234567',email:'manager@example.test',status:'active'};
-test('only super admin creates franchise and city is mandatory; valid creation commits once',async()=>{
+test('Franchises Add permits global staff creation and city is mandatory',async()=>{
  const f=fixture({root:true,respond:sql=>sql.startsWith('INSERT INTO franchiser')?{insertId:8}:undefined});
  const svc=createAdminFranchisesService(f.pool);
  for(const invalid of [{...valid,city:''},{...valid,city:[]},{...valid,status:'deleted'},{...valid,email:'invalid'},{...valid,franchise_id:99}])await assert.rejects(svc.create(1,invalid),{status:400});
  assert.equal(f.calls.length,0);
  assert.deepEqual(await svc.create(1,valid),{id:8});assert.equal(f.commits,1);
  const insert=f.calls.find(c=>c.sql.startsWith('INSERT'));assert.ok(insert.params.includes('Pakistan'));assert.ok(insert.params.includes('Karachi'));
- await assert.rejects(createAdminFranchisesService(fixture().pool).create(1,valid),{status:403});
+ const allowed=fixture({franchiseId:null,respond:sql=>sql.startsWith('INSERT INTO franchiser')?{insertId:9}:undefined});
+ assert.deepEqual(await createAdminFranchisesService(allowed.pool).create(1,valid),{id:9});
+ assert.equal(allowed.commits,1);
+ const viewOnly=fixture({franchiseId:null,roleGrants:[{function_code:'05',can_view:1,can_add:0}]});
+ for(const denied of [fixture(),viewOnly]){
+  await assert.rejects(createAdminFranchisesService(denied.pool).create(1,valid),{status:403});
+  assert.ok(denied.calls.every(call=>!call.sql.startsWith('INSERT')));
+ }
 });
 test('employee franchise assignment is atomic with profile and role changes and rejects non-super actors',async()=>{
  let saved=false;
