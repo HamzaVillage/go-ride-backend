@@ -20,6 +20,7 @@ const SCREENS = Object.freeze([
   ["franchise_members", "Franchise Drivers & Riders", "/franchise-members"],
   ["offers", "Offers", "/offers"],
   ["otp_codes", "OTP Code", "/otp-codes"],
+  ["wallet_topups", "Wallet Top-up", null],
 ]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
 // Public catalog codes supplied by the admin, independent of auto-increment IDs.
@@ -41,6 +42,7 @@ const NUMBERED_SCREENS = [
   "city_to_city_calculator",
   "franchise_members",
   "otp_codes",
+  "wallet_topups",
 ];
 const ACTIONS = ["can_view", "can_add", "can_edit", "can_delete"];
 function screenKey(value) {
@@ -60,6 +62,10 @@ function requirePermission(access, screen, action = "can_view") {
       403,
       `Your role does not allow ${action.replace("can_", "")} on this screen.`,
     );
+}
+function requireWalletTopup(access, driverScreen, action) {
+  requirePermission(access, driverScreen);
+  requirePermission(access, "wallet_topups", action);
 }
 function requestAction(req) {
   const method = (req.method || "GET").toUpperCase();
@@ -125,7 +131,7 @@ async function getAccess(conn, employeeId, { lock = false } = {}) {
     const [rows] = await conn.query("SELECT id,company_name,city,status FROM franchiser WHERE id=?" + locking, [employee.franchise_id]);
     if (!rows.length || rows[0].status !== 'active') throw fail(403, 'Your assigned franchise is inactive or unavailable. Contact a super administrator.');
     franchise = {id:Number(rows[0].id),name:rows[0].company_name,city:rows[0].city};
-    const allowed = new Set(['overview','rides','drivers','riders','franchises','franchise_members']);
+    const allowed = new Set(['overview','rides','drivers','riders','franchises','franchise_members','wallet_topups']);
     for (const code of Object.keys(permissions)) {
       if (!allowed.has(code)) delete permissions[code];
       else permissions[code].can_delete = false;
@@ -153,13 +159,15 @@ async function requireFranchiseResource(conn, access, kind, id, lock = false) {
   const [rows] = await conn.query(`SELECT ${key} FROM ${table} WHERE ${key}=? AND ${clause}=?${lock ? ' FOR UPDATE' : ''}`, [id,access.franchise.id]);
   if (!rows.length) throw fail(404, 'Record not found in your franchise.');
 }
-function createAccessMiddleware(pool, screen, action) {
+function createAccessMiddleware(pool, screen, action, walletAction) {
   return async (req, res, next) => {
     let conn;
     try {
       conn = await pool.getConnection();
       req.access = await getAccess(conn, req.user.employeeId);
-      if (screen)
+      if (walletAction)
+        requireWalletTopup(req.access, screen, walletAction);
+      else if (screen)
         requirePermission(req.access, screen, action || requestAction(req));
       if (
         screen &&
@@ -218,6 +226,7 @@ module.exports = {
   screenKey,
   can,
   requirePermission,
+  requireWalletTopup,
   requestAction,
   fail,
   getAccess,

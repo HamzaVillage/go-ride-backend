@@ -1,4 +1,4 @@
-const { requireFranchiseResource, getAccess, requirePermission } = require('./employeeAccess');
+const { requireFranchiseResource, getAccess, requireWalletTopup } = require('./employeeAccess');
 const { DOCUMENTS } = require('./adminDriverProfiles');
 const { formatDriverCode, getDriverWalletBalance } = require('../utils/driverHelper');
 const STATUSES = ['unverified', 'pending', 'active', 'inactive', 'blocked'];
@@ -90,7 +90,7 @@ function createAdminDriversService(pool) {
             let conn; let started = false;
             try {
                 conn = await pool.getConnection(); await conn.beginTransaction(); started = true;
-            const access = await getAccess(conn, actor, { lock: true }); requirePermission(access,'drivers','can_add'); await requireFranchiseResource(conn,access,'drivers',driverId,true);
+            const access = await getAccess(conn, actor, { lock: true }); requireWalletTopup(access,'drivers','can_add'); await requireFranchiseResource(conn,access,'drivers',driverId,true);
                 // Serialize all top-ups for this driver, including simultaneous retries.
                 const [drivers] = await conn.query('SELECT id FROM drivers WHERE id = ? FOR UPDATE', [driverId]);
                 if (!drivers.length) throw fail(404, 'Driver not found.');

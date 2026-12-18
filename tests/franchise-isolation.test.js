@@ -6,7 +6,7 @@ const {createAdminDriversService}=require('../services/adminDrivers');
 const {createAdminDirectoriesService}=require('../services/adminDirectories');
 const {createAdminOverviewService}=require('../services/adminOverview');
 const {createEmployeeService}=require('../services/adminEmployees');
-const grants=['01','02','03','04','05','09','10','11','12','16'].map(function_code=>({function_code,can_view:1,can_add:1,can_edit:1,can_delete:1}));
+const grants=['01','02','03','04','05','09','10','11','12','16','18'].map(function_code=>({function_code,can_view:1,can_add:1,can_edit:1,can_delete:1}));
 function fixture({root=false,franchiseId=7,status='active',roleGrants=grants,respond}={}){
  const calls=[];let commits=0,rollbacks=0;
  const conn={release(){},beginTransaction:async()=>{},commit:async()=>{commits++;},rollback:async()=>{rollbacks++;},async query(sql,params=[]){
@@ -22,7 +22,7 @@ function fixture({root=false,franchiseId=7,status='active',roleGrants=grants,res
 test('assigned franchise constrains the same role, removes global administration and profile writes',async()=>{
  const f=fixture();const a=await getAccess(f.conn,1);
  assert.deepEqual(a.franchise,{id:7,name:'Karachi Central',city:'Karachi'});
- assert.deepEqual(a.functions,['overview','rides','drivers','riders','franchises','franchise_members']);
+ assert.deepEqual(a.functions,['overview','rides','drivers','riders','franchises','franchise_members','wallet_topups']);
  for(const screen of ['settings','employees','offers','city_to_city_drivers'])assert.throws(()=>requirePermission(a,screen),{status:403});
  assert.throws(()=>requirePermission(a,'franchises','can_edit'),{status:403});
  assert.doesNotThrow(()=>requirePermission(a,'drivers','can_edit'));

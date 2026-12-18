@@ -45,7 +45,7 @@ flags from `/admin/me`; the sidebar, buttons and forms use these current grants.
 Permissions refresh on focus/reconnect and every 15 seconds. A 403 refreshes access
 without signing out the employee; 401 still clears the expired/inactive session.
 
-Creating drivers, offers, franchise members, direct wallet top-ups and notification
+Creating drivers, offers, franchise members and notification
 sends uses Add. Editing profiles/documents, approvals, payment reviews, configuration,
 pausing/closing offers and changing tariffs uses Edit. DELETE requests and
 `is_deleted: true` mutations use Delete. Read-only fare calculators use View even
@@ -78,3 +78,15 @@ to the union. Changing visible screens clears cached server records. Only super
 administrators may reset another employee’s password. Global staff can create
 a franchise with Franchises View and Add.
 Franchise member operations require a franchise assignment for employees.
+
+## Wallet Top-up
+
+Function 18 is Wallet Top-up. Run `npm run setup:wallet-topup-function -- --apply`
+on the deployment database to add the catalog entry. This installer assigns no
+permissions to existing roles. Deploy the backend and admin panel together.
+
+Give Wallet Top-up View and Add for direct credit. Give Wallet Top-up View and
+Edit to approve or reject City-to-City payment requests. Drivers View or
+City-to-City Drivers View is also required for the corresponding wallet.
+Driver registration and profile-edit permissions do not grant wallet writes.
+Franchise staff with the wallet grant can credit only their own normal drivers.

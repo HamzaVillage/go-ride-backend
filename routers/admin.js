@@ -38,7 +38,10 @@ function createAdminRouter(pool, { backup } = {}) {
     router.use((req, res, next) => {
         const screen = { 'otp-codes': 'otp_codes', 'city-to-city-drivers': 'city_to_city_drivers', 'city-to-city-fares': 'city_to_city_fares', 'city-to-city-routes': 'city_to_city_routes', 'city-to-city-calculator': 'city_to_city_calculator', 'franchise-members': 'franchise_members', offers: 'offers', drivers: 'drivers', overview: 'overview', rides: 'rides', riders: 'riders', franchises: 'franchises', support: 'support', settings: 'settings' }[req.path.split('/')[1]];
         if (!screen) return res.status(404).json({ success: false, message: 'Unknown admin endpoint.' });
-        return createAccessMiddleware(pool, screen)(req, res, next);
+        const walletRoute = req.method === 'POST' &&
+            /^\/(drivers|city-to-city-drivers)\/[^/]+\/topups(?:\/[^/]+\/(review))?\/?$/i.exec(req.path);
+        const walletAction = walletRoute ? (walletRoute[2] ? 'can_edit' : 'can_add') : undefined;
+        return createAccessMiddleware(pool, screen, undefined, walletAction)(req, res, next);
     });
     router.get('/otp-codes', respond(req => otpCodes.list(req.user.employeeId, req.query)));
     router.get('/offers', respond(req => offers.list(req.user.employeeId)));

@@ -6,6 +6,7 @@ const {
   screenKey,
   requestAction,
   requirePermission,
+  requireWalletTopup,
   NUMBERED_SCREENS,
   createAccessMiddleware,
 } = require("../services/employeeAccess");
@@ -50,7 +51,7 @@ function poolFor(rows) {
     },
   };
 }
-test("all 17 numeric codes match the supplied catalog and legacy aliases still work", () => {
+test("all 18 numeric codes match the supplied catalog and legacy aliases still work", () => {
   NUMBERED_SCREENS.forEach((key, index) => {
     assert.equal(screenKey(String(index + 1).padStart(2, "0")), key);
     assert.equal(screenKey(key), key);
@@ -59,7 +60,8 @@ test("all 17 numeric codes match the supplied catalog and legacy aliases still w
   assert.equal(screenKey("12"), "city_to_city_drivers");
   assert.equal(screenKey("00"), null);
   assert.equal(screenKey("17"), "otp_codes");
-  assert.equal(screenKey("18"), null);
+  assert.equal(screenKey("18"), "wallet_topups");
+  assert.equal(screenKey("19"), null);
 });
 test("role grants union actions while all-zero assignments give no screen access", async () => {
   const f = poolFor([
@@ -297,4 +299,33 @@ test("employee editors cannot reset another employee's login", async () => {
   await assert.rejects(createEmployeeService(f.pool).saveEmployee(8, 7, {
     version: 1, password: "fixture-password"
   }), {status:403});
+});
+
+test("wallet top-up actions require separate grants and access to the driver screen", async () => {
+  const rows = [
+    grant("03", { can_view: 1, can_add: 1 }),
+    grant("12", { can_view: 1, can_edit: 1 }),
+  ];
+  const {conn,pool} = poolFor(rows);
+  const add = () => requireWalletTopup(access, "drivers", "can_add");
+  const review = () => requireWalletTopup(access, "city_to_city_drivers", "can_edit");
+  let access = await getAccess(conn, 7);
+  assert.throws(add, {status:403});
+  assert.throws(review, {status:403});
+  rows[0].can_add = 0;
+  rows[1].can_edit = 0;
+  rows.push(grant("18", {can_view:1,can_add:1}));
+  access = await getAccess(conn, 7);
+  assert.doesNotThrow(add);
+  assert.throws(review, {status:403});
+  rows[2].can_edit = 1;
+  access = await getAccess(conn, 7);
+  assert.doesNotThrow(review);
+  rows[0].can_view = 0;
+  let passed = false;
+  await createAccessMiddleware(pool,"drivers",undefined,"can_add")(
+    {user:{employeeId:7},method:"POST",originalUrl:"/admin/drivers/2/topups"},
+    {status(code){assert.equal(code,403);return this;},json(){}},
+    ()=>{passed=true;});
+  assert.equal(passed,false);
 });

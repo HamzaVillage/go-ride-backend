@@ -11,6 +11,7 @@
     "setup:admin-auth": "node scripts/configureAdminAuth.js",
     "test": "node --test tests/*.test.js",
     "start": "nodemon Server.js",
+    "setup:wallet-topup-function": "node scripts/configureWalletTopupFunction.js",
     "setup:otp-code-function": "node scripts/configureOtpCodeFunction.js",
     "setup:employee-access": "node scripts/configureEmployeeAccess.js",
     "setup:admin-settings": "node scripts/configureAdminSettings.js",
