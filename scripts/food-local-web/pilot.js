@@ -313,6 +313,7 @@ async function discovery() {
     container('market-section', heading(search ? 'Search results' : offersOnly ? 'Restaurant offers' : 'Restaurants near you'), results, more),
     cartBar(),
   );
+  window.scrollTo(0, 0);
 }
 
 async function openMenu(branchId) {
