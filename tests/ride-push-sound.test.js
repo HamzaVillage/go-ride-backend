@@ -4,13 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function service() {
+function service({ local = false } = {}) {
     const messages = [];
     const firebase = {initializeApp() {}, credential: {cert: () => ({})}, messaging: () => ({send: async message => {messages.push(message); return 'sent';}})};
     const context = {module: {exports: {}}, __dirname: path.join(__dirname, '../services'), console: {log() {}, warn() {}}, Date,
         require(id) {
             if (id === 'path') return path;
             if (id === '../db/Connect_Db') return {};
+            if (id === '../utils/localDebugRuntime') return {localDebug: () => local};
             if (id === 'firebase-admin') return firebase;
             if (id.endsWith('.json')) return {};
             throw new Error(`Unexpected dependency ${id}`);
@@ -36,4 +37,10 @@ test('chat and regular ride updates keep their existing default notification sou
     assert.equal(messages[0].apns.payload.aps.sound, 'default');
     assert.equal(messages[0].android.notification.channelId, 'goride_rides');
     assert.equal(messages[0].android.notification.tag, 'ride-chat-25');
+});
+
+test('local debug never sends a Firebase push', async () => {
+    const {api, messages} = service({local: true});
+    assert.equal(await api.sendPushToDevice('test-token', 'Test order', 'Local only'), false);
+    assert.deepEqual(messages, []);
 });
