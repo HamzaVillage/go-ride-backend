@@ -27,7 +27,7 @@ async function createLocalFoodApp() {
       [role, jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '12h' })]));
     res.json({ tokens, locations, bikePoint });
   });
-  app.use('/local/ops', createFoodLocalOps(pool));
+  app.use('/local/ops', createFoodLocalOps(pool, food.orderService));
   app.use('/food', food.router);
   app.use(express.static(path.join(__dirname, 'food-local-web')));
   return { app, pool, tick: food.tick };

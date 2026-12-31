@@ -44,3 +44,11 @@ Run the integration test before placing interactive orders or while all other pi
 ## Pilot boundaries
 
 The routing adapter returns predefined results for the two test addresses. The local web app uses synthetic role sessions, foreground inbox polling, and an in-browser sound. The native app entry point, live route provider, background push, backup-contact escalation, city-to-city assignment coordination, prepaid payments, refunds, approved payouts and production feature activation are later integration steps. Local ledger records support testing COD and counter capture, item totals and discounts. The Ops cash view displays accumulated pilot collections.
+
+## Order exceptions and cost decisions
+
+- The open restaurant inbox reminds staff at 45 seconds. At 90 seconds an unanswered order appears in the Ops exception queue. At 120 seconds the order expires and any reserved offer or unpaid cash record is released. Three missed orders within 30 minutes pause new orders for that branch. A manager can confirm readiness and resume the branch from the Restaurant tab. Manual Delivery and Self Pickup pauses are independent.
+- A ready Delivery order without a bike gets 120 seconds to find one. When that window expires, Ops can retry assignment for another 120 seconds or cancel the order. A ready Self Pickup order displays a 30-minute collection window. A late pickup creates a case for review and a verified late collection closes that case.
+- Customers can request cancellation or report an issue from order details. Restaurant staff and assigned drivers can report issues from their order views. The Ops queue links each case to the original order. An unavailable item is reviewed as an exception and the original cart is preserved.
+- Ops cancellation of an accepted order requires a reason and explicit merchant and GoRide prepared-food cost amounts. Use zero where no cost applies. Cancellation after bike pickup also requires confirmation that the package is accounted for. The decision is an order-linked audit record without a transfer, refund or merchant payout. When money has been collected, use a payment case for reconciliation.
+- Backup contact escalation is visible as an Ops case. Local testing uses the foreground inbox and order timeline. Live backup SMS, push, refunds and payouts require provider and commercial setup.

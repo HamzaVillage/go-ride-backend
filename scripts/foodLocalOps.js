@@ -1,7 +1,8 @@
 const { Router } = require('express');
 const auth = require('../utils/authMiddleware');
 const { fail, coordinates, rows, one } = require('../services/food/catalogue');
-const { transaction } = require('../services/food/orders');
+const { transaction, id } = require('../services/food/orders');
+const { resolveCase } = require('../services/food/operations');
 const { people } = require('./foodLocalFixtures');
 
 function requiredText(value, max) {
@@ -11,7 +12,7 @@ function requiredText(value, max) {
   return value.trim();
 }
 
-function createFoodLocalOps(pool) {
+function createFoodLocalOps(pool, orderService) {
   const router = Router();
   router.use(auth, (req, res, next) => {
     if (req.user.userId !== people.ops) return res.status(403).json({ success: false, message: 'Local Ops access is required.' });
@@ -20,20 +21,36 @@ function createFoodLocalOps(pool) {
 
   router.get('/', async (req, res) => {
     try {
-      const [orders, entries, branches] = await Promise.all([
+      const [orders, entries, branches, cases] = await Promise.all([
         rows(pool, `SELECT o.id,o.fulfillment_type,o.status,o.total_minor,b.name AS branch,p.state AS payment_state,
           o.status='awaiting_restaurant' AND o.response_by<=UTC_TIMESTAMP(3)+INTERVAL 30 SECOND AS needs_response
           FROM food_orders o JOIN food_branches b ON b.id=o.branch_id JOIN food_payments p ON p.order_id=o.id
           ORDER BY o.id DESC LIMIT 50`),
         rows(pool, `SELECT entry_type,SUM(amount_minor) AS total FROM food_ledger_entries
           WHERE entry_type IN ('merchant_cash_collected','driver_cod_collected') GROUP BY entry_type`),
-        rows(pool, `SELECT b.id,b.name,r.name AS restaurant,b.delivery_enabled,b.pickup_enabled,b.max_delivery_metres
-          FROM food_branches b JOIN food_restaurants r ON r.id=b.restaurant_id ORDER BY b.id LIMIT 100`),
+        rows(pool, `SELECT b.id,b.name,r.name AS restaurant,b.delivery_enabled,b.pickup_enabled,b.max_delivery_metres,
+          COALESCE(bo.missed_order_pause,0) AS missed_order_pause
+          FROM food_branches b JOIN food_restaurants r ON r.id=b.restaurant_id
+          LEFT JOIN food_branch_operations bo ON bo.branch_id=b.id ORDER BY b.id LIMIT 100`),
+        rows(pool, `SELECT c.id,c.order_id,c.reason,c.reporter_type,c.note,c.status,c.resolution,c.resolution_note,c.created_at,
+          o.status AS order_status,o.subtotal_minor,b.name AS branch,cd.platform_minor,cd.merchant_minor
+          FROM food_order_cases c JOIN food_orders o ON o.id=c.order_id JOIN food_branches b ON b.id=o.branch_id
+          LEFT JOIN food_order_cost_decisions cd ON cd.case_id=c.id ORDER BY c.status,c.id DESC LIMIT 100`),
       ]);
-      res.json({ success: true, data: { orders, branches, ledger: Object.fromEntries(entries.map(entry => [entry.entry_type, Number(entry.total)])) } });
+      res.json({ success: true, data: { orders, branches, cases, ledger: Object.fromEntries(entries.map(entry => [entry.entry_type, Number(entry.total)])) } });
     } catch (error) {
       console.error('Local Food operations:', error.code || error.message);
       res.status(500).json({ success: false, message: 'Unable to load local Food operations.' });
+    }
+  });
+
+  router.post('/cases/:id/resolve', async (req, res) => {
+    try {
+      const decision = await transaction(pool, db => resolveCase(db, orderService, id(req.params.id), req.user.userId, req.body ?? {}));
+      res.json({ success: true, data: decision });
+    } catch (error) {
+      if (!error.status) console.error('Local Food case resolution:', error.code || error.message);
+      res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Unable to resolve the case.' });
     }
   });
 

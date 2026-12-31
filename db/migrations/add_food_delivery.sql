@@ -301,3 +301,50 @@ CREATE TABLE IF NOT EXISTS food_driver_offers (
   FOREIGN KEY (order_id) REFERENCES food_orders (id),
   FOREIGN KEY (driver_id) REFERENCES food_driver_profiles (driver_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE food_orders
+  ADD COLUMN IF NOT EXISTS dispatch_deadline_at DATETIME(3) NULL;
+
+CREATE TABLE IF NOT EXISTS food_branch_operations (
+  branch_id INT UNSIGNED PRIMARY KEY,
+  pause_delivery BOOLEAN NOT NULL DEFAULT FALSE,
+  pause_pickup BOOLEAN NOT NULL DEFAULT FALSE,
+  missed_order_pause BOOLEAN NOT NULL DEFAULT FALSE,
+  checked_at DATETIME(3),
+  FOREIGN KEY (branch_id) REFERENCES food_branches (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS food_order_cases (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  order_id INT UNSIGNED NOT NULL,
+  reason ENUM('restaurant_unresponsive','no_bike','pickup_no_show','cancel_request','item_unavailable',
+    'wrong_pin','customer_unreachable','missing_pin','damaged_order','incomplete_order','payment_issue') NOT NULL,
+  reporter_type ENUM('system','customer','merchant','driver') NOT NULL,
+  reporter_id INT NOT NULL DEFAULT 0,
+  note VARCHAR(500),
+  status ENUM('open','resolved') NOT NULL DEFAULT 'open',
+  resolution ENUM('handled','retry_dispatch','cancel_order','auto_closed'),
+  resolution_note VARCHAR(500),
+  resolved_by INT,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  resolved_at DATETIME(3),
+  UNIQUE (order_id,reason,reporter_type,reporter_id),
+  INDEX (status,created_at,id),
+  FOREIGN KEY (order_id) REFERENCES food_orders (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS food_order_cost_decisions (
+  order_id INT UNSIGNED PRIMARY KEY,
+  case_id INT UNSIGNED NOT NULL,
+  merchant_minor INT UNSIGNED NOT NULL,
+  platform_minor INT UNSIGNED NOT NULL,
+  recorded_by INT NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  FOREIGN KEY (order_id) REFERENCES food_orders (id),
+  FOREIGN KEY (case_id) REFERENCES food_order_cases (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+UPDATE food_orders o
+JOIN food_order_events e ON e.order_id=o.id AND e.event_type='ready'
+SET o.dispatch_deadline_at=e.created_at+INTERVAL 120 SECOND
+WHERE o.status='ready' AND o.fulfillment_type='delivery' AND o.dispatch_deadline_at IS NULL;

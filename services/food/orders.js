@@ -1,3 +1,4 @@
+const { report, operationalCases, recordMissedOrder, closeSystemCase } = require('./operations');
 const { randomUUID, randomInt, timingSafeEqual } = require('node:crypto');
 const { catalogue, fail, id, method, coordinates, zones, eligibleZone, deliveryFee, rows, one } = require('./catalogue');
 
@@ -211,13 +212,14 @@ function orders(pool, routeFor) {
   }
 
   async function orderDetail(order, { customer = false, merchant = false } = {}) {
-    const [items, options, events, payment, branch] = await Promise.all([
+    const [items, options, events, payment, branch, cases] = await Promise.all([
       rows(pool, 'SELECT id,name,quantity,unit_price_minor FROM food_order_items WHERE order_id=? ORDER BY id', [order.id]),
       rows(pool, `SELECT o.* FROM food_order_item_options o JOIN food_order_items i ON i.id=o.order_item_id
         WHERE i.order_id=? ORDER BY o.id`, [order.id]),
       rows(pool, 'SELECT event_type,created_at FROM food_order_events WHERE order_id=? ORDER BY id', [order.id]),
       one(pool, 'SELECT method,state,amount_minor FROM food_payments WHERE order_id=?', [order.id]),
       one(pool, 'SELECT id,name,address,latitude,longitude FROM food_branches WHERE id=?', [order.branch_id]),
+      operationalCases(pool, order.id),
     ]);
     const { handoff_code: handoffCode, customer_id: customerId, idempotency_key: requestKey,
       quote_id: quoteId, delivery_address: address, delivery_latitude: lat, delivery_longitude: lng, ...summary } = order;
@@ -225,7 +227,8 @@ function orders(pool, routeFor) {
     const assignment = merchant && order.fulfillment_type === 'delivery'
       ? await one(pool, 'SELECT pickup_code FROM food_driver_assignments WHERE order_id=?', [order.id]) : null;
     return {
-      ...summary, branch, payment, events, items: items.map(item => ({ ...item, options: options.filter(option => option.order_item_id === item.id) })),
+      ...summary, branch, payment, events, cases: cases.filter(issue => issue.reporter_type === 'system' ||
+        issue.reporter_type === (customer ? 'customer' : 'merchant')), items: items.map(item => ({ ...item, options: options.filter(option => option.order_item_id === item.id) })),
       ...(shareCode ? { handoff_code: handoffCode } : {}),
       ...(customer ? { delivery_address: address, delivery_latitude: lat, delivery_longitude: lng } : {}),
       ...(assignment ? { pickup_code: assignment.pickup_code } : {}),
@@ -263,6 +266,33 @@ function orders(pool, routeFor) {
     });
   }
 
+  async function setBranchPause(userId, branchId, body) {
+    return transaction(pool, async db => {
+      const access = await staffBranch(db, userId, branchId);
+      if (access.role !== 'manager') throw fail(403, 'A branch manager is required.');
+      await one(db, 'SELECT id FROM food_branches WHERE id=? FOR UPDATE', [branchId]);
+      if (body.resume_missed_orders === true) {
+        await rows(db, `INSERT INTO food_branch_operations (branch_id,checked_at) VALUES (?,UTC_TIMESTAMP(3))
+          ON DUPLICATE KEY UPDATE missed_order_pause=FALSE,checked_at=VALUES(checked_at)`, [branchId]);
+      } else {
+        const type = method(body.fulfillment_type);
+        if (typeof body.paused !== 'boolean') throw fail(400, 'Specify whether this method is paused.');
+        const column = type === 'delivery' ? 'pause_delivery' : 'pause_pickup';
+        await rows(db, `INSERT INTO food_branch_operations (branch_id,${column}) VALUES (?,?)
+          ON DUPLICATE KEY UPDATE ${column}=VALUES(${column})`, [branchId, body.paused]);
+      }
+      return { id: branchId };
+    });
+  }
+
+  async function customerIssue(userId, orderId, body) {
+    return transaction(pool, async db => {
+      const order = await one(db, 'SELECT * FROM food_orders WHERE id=? AND customer_id=? FOR UPDATE', [orderId, userId]);
+      if (!order) throw fail(404, 'Order not found.');
+      return report(db, order, 'customer', userId, body);
+    });
+  }
+
   async function inbox(userId, branchId) {
     await staffBranch(pool, userId, branchId);
     const orders = await rows(pool, `SELECT * FROM food_orders WHERE branch_id=?
@@ -271,8 +301,13 @@ function orders(pool, routeFor) {
   }
 
   async function updateState(db, order, state, actorId, detail, prepMinutes = null) {
-    await rows(db, `UPDATE food_orders SET status=?,ready_at=CASE WHEN ? IS NULL THEN ready_at
-      ELSE UTC_TIMESTAMP(3)+INTERVAL ? MINUTE END WHERE id=?`, [state, prepMinutes, prepMinutes, order.id]);
+    await rows(db, `UPDATE food_orders SET status=?,ready_at=CASE
+      WHEN ?='ready' THEN UTC_TIMESTAMP(3) WHEN ? IS NULL THEN ready_at ELSE UTC_TIMESTAMP(3)+INTERVAL ? MINUTE END,
+      dispatch_deadline_at=CASE WHEN ?='ready' AND fulfillment_type='delivery' THEN UTC_TIMESTAMP(3)+INTERVAL 120 SECOND
+      ELSE dispatch_deadline_at END WHERE id=?`, [state, state, prepMinutes, prepMinutes, state, order.id]);
+    if (['preparing', 'rejected', 'cancelled'].includes(state)) await closeSystemCase(db, order.id, 'restaurant_unresponsive');
+    if (['collected', 'cancelled'].includes(state)) await closeSystemCase(db, order.id, 'pickup_no_show');
+    if (state === 'cancelled') await closeSystemCase(db, order.id, 'no_bike');
     if (['rejected', 'cancelled', 'expired'].includes(state)) await releaseOrder(db, order.id);
     if (['collected', 'delivered'].includes(state)) await completeOrder(db, order);
     await orderEvent(db, order.id, state, actorId, detail);
@@ -285,6 +320,7 @@ function orders(pool, routeFor) {
       const order = await one(db, `SELECT *,response_by<=UTC_TIMESTAMP(3) AS expired
         FROM food_orders WHERE id=? AND branch_id=? FOR UPDATE`, [orderId, branchId]);
       if (!order) throw fail(404, 'Order not found.');
+      if (action === 'issue') return report(db, order, 'merchant', userId, body);
       if (action === 'accept' && order.status === 'awaiting_restaurant' && !order.expired) {
         const minutes = body.prep_minutes;
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > 90) throw fail(400, 'Prep time must be between 1 and 90 minutes.');
@@ -312,16 +348,20 @@ function orders(pool, routeFor) {
   }
 
   async function expire() {
-    const candidates = await rows(pool, "SELECT id FROM food_orders WHERE status='awaiting_restaurant' AND response_by<=UTC_TIMESTAMP(3) ORDER BY response_by,id LIMIT 40");
+    const candidates = await rows(pool, "SELECT id,branch_id FROM food_orders WHERE status='awaiting_restaurant' AND response_by<=UTC_TIMESTAMP(3) ORDER BY response_by,id LIMIT 40");
     for (const candidate of candidates) {
       await transaction(pool, async db => {
+        await one(db, 'SELECT id FROM food_branches WHERE id=? FOR UPDATE', [candidate.branch_id]);
         const order = await one(db, `SELECT * FROM food_orders WHERE id=? AND status='awaiting_restaurant'
           AND response_by<=UTC_TIMESTAMP(3) FOR UPDATE`, [candidate.id]);
-        if (order) await updateState(db, order, 'expired', null);
+        if (order) {
+          await updateState(db, order, 'expired', null);
+          await recordMissedOrder(db, order);
+        }
       });
     }
   }
-  return { quote, place, mine, history, inbox, merchant, menuAvailability, staffBranch, cancel, expire, updateState, catalog };
+  return { quote, place, mine, history, inbox, merchant, menuAvailability, staffBranch, setBranchPause, customerIssue, cancel, expire, updateState, catalog };
 }
 
 module.exports = { orders, transaction, validCode, code, id };

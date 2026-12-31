@@ -1,7 +1,8 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const auth = require('../utils/authMiddleware');
-const { orders, id } = require('../services/food/orders');
+const { orders, id, transaction } = require('../services/food/orders');
+const { automatedCases } = require('../services/food/operations');
 const { foodDispatch } = require('../services/food/dispatch');
 const { method, one, rows } = require('../services/food/catalogue');
 
@@ -44,8 +45,12 @@ function createFoodRouter(pool, { routeFor }) {
   router.get('/orders', respond((req, userId) => orderService.history(userId, req.query.before)));
   router.get('/orders/:id', respond((req, userId) => orderService.mine(userId, id(req.params.id))));
   router.post('/orders/:id/cancel', respond((req, userId) => orderService.cancel(userId, id(req.params.id))));
-  router.get('/merchant/branches', respond((req, userId) => rows(pool, `SELECT b.id,b.name,b.address,s.role FROM food_branch_staff s
-    JOIN food_branches b ON b.id=s.branch_id WHERE s.user_id=? ORDER BY b.id`, [userId])));
+  router.post('/orders/:id/issues', respond((req, userId) => orderService.customerIssue(userId, id(req.params.id), req.body ?? {})));
+  router.post('/merchant/branches/:branch/pause', respond((req, userId) => orderService.setBranchPause(userId, id(req.params.branch), req.body ?? {})));
+  router.get('/merchant/branches', respond((req, userId) => rows(pool, `SELECT b.id,b.name,b.address,s.role,
+    COALESCE(bo.pause_delivery,0) AS pause_delivery,COALESCE(bo.pause_pickup,0) AS pause_pickup,
+    COALESCE(bo.missed_order_pause,0) AS missed_order_pause FROM food_branch_staff s
+    JOIN food_branches b ON b.id=s.branch_id LEFT JOIN food_branch_operations bo ON bo.branch_id=b.id WHERE s.user_id=? ORDER BY b.id`, [userId])));
   router.get('/merchant/branches/:branch/menu', respond(async (req, userId) => {
     const branchId = id(req.params.branch);
     await orderService.staffBranch(pool, userId, branchId);
@@ -65,7 +70,12 @@ function createFoodRouter(pool, { routeFor }) {
 
   return {
     router,
-    tick: async () => { await orderService.expire(); await dispatch.offerTick(); },
+    orderService,
+    tick: async () => {
+      await orderService.expire();
+      await automatedCases(pool, transaction);
+      await dispatch.offerTick();
+    },
   };
 }
 

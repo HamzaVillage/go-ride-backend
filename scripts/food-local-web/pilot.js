@@ -7,6 +7,15 @@ const stateNames = {
   expired: 'Restaurant timed out', rejected: 'Rejected', cancelled: 'Cancelled',
 };
 const modeName = mode => mode === 'delivery' ? 'Delivery' : 'Self Pickup';
+const issueLabels = {
+  restaurant_unresponsive: 'Restaurant response overdue', no_bike: 'Bike assignment delayed',
+  pickup_no_show: 'Pickup window missed', cancel_request: 'Cancellation requested',
+  item_unavailable: 'Item unavailable', wrong_pin: 'Incorrect address pin',
+  customer_unreachable: 'Customer unreachable', missing_pin: 'Missing handoff PIN',
+  damaged_order: 'Damaged order', incomplete_order: 'Incomplete order', payment_issue: 'Payment issue',
+};
+const sharedIssues = ['damaged_order', 'incomplete_order', 'payment_issue'];
+
 const terminal = new Set(['delivered', 'collected', 'expired', 'rejected', 'cancelled']);
 let role = 'customer';
 let mode = 'delivery';
@@ -304,6 +313,24 @@ async function history() {
   render(button('Back to search', discovery), heading('Order history', 1), ...(orders.length ? [body] : [paragraph('You have no food orders yet.')]));
 }
 
+function issueForm(reasons, submit) {
+  const reason = select(reasons.map(key => [key, issueLabels[key]]), reasons[0]);
+  const note = element('textarea', null, { maxlength: 500, rows: 2 });
+  return element('details', null, {}, [
+    element('summary', 'Report an issue'),
+    container('form', inputLabel('Issue type', reason), inputLabel('What happened?', note),
+      button('Send to Ops', async () => {
+        await submit({ reason: reason.value, note: note.value });
+        showNotice('Your order issue was sent to Ops.');
+      })),
+  ]);
+}
+
+function caseStatuses(cases) {
+  return (cases || []).map(issue => paragraph(issueLabels[issue.reason] + ' · ' +
+    (issue.status === 'open' ? 'Ops review open' : 'Resolved'), 'muted'));
+}
+
 async function orderView() {
   clearPoll();
   let previous;
@@ -317,7 +344,13 @@ async function orderView() {
     finished = terminal.has(order.status);
     if (finished) clearPoll();
     const details = [heading(stateNames[order.status]), paragraph(order.branch.address), paragraph(formatMoney(order.total_minor))];
-    if (order.ready_at) details.push(paragraph('Estimated ready at ' + new Date(order.ready_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
+    if (order.status === 'preparing' && order.ready_at) {
+      details.push(paragraph('Estimated ready at ' + new Date(order.ready_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
+    }
+    if (order.fulfillment_type === 'pickup' && order.status === 'ready' && order.ready_at) {
+      const pickupUntil = new Date(new Date(order.ready_at).getTime() + 30 * 60 * 1000);
+      details.push(paragraph('Pickup window ends at ' + pickupUntil.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
+    }
     if (order.handoff_code) {
       details.push(paragraph(order.fulfillment_type === 'pickup' ? 'Show this code at the counter.' : 'Give this code to the driver at delivery.'));
       details.push(paragraph(order.handoff_code, 'code'));
@@ -328,6 +361,15 @@ async function orderView() {
         return orderView();
       }));
     }
+    const accepted = ['preparing', 'ready', 'picked_up'].includes(order.status);
+    const reasons = [
+      ...(accepted ? ['cancel_request'] : []),
+      ...(order.fulfillment_type === 'delivery' ? ['wrong_pin'] : []), 'missing_pin', ...sharedIssues,
+    ];
+    details.push(...caseStatuses(order.cases), issueForm(reasons, async body => {
+      await api('/food/orders/' + order.id + '/issues', { body });
+      await orderView();
+    }));
     const events = element('ol', null, {}, order.events.map(event => element('li', stateNames[event.event_type] || event.event_type.replaceAll('_', ' '))));
     render(button('Back to search', discovery), heading('Order #' + order.id, 1), card(...details), card(heading('Order updates'), events));
   };
@@ -403,6 +445,9 @@ async function merchant(branchId) {
           button('Confirm collection', () => action('collect', { code: code.value, cash_received: cash.checked }), { primary: true })));
       }
       if (order.pickup_code) controls.push(paragraph('Verify bike pickup code ' + order.pickup_code + ' at handoff.'));
+      controls.push(...caseStatuses(order.cases), issueForm([
+        ...(['preparing', 'ready'].includes(order.status) ? ['item_unavailable'] : []), ...sharedIssues,
+      ], body => action('issue', body)));
       return card(heading('Order #' + order.id, 3), pill(modeName(order.fulfillment_type)),
         paragraph(stateNames[order.status]),
         ...(order.status === 'awaiting_restaurant' ? [paragraph('Respond by ' + new Date(order.response_by).toLocaleTimeString(), 'muted')] : []),
@@ -429,8 +474,17 @@ async function merchant(branchId) {
     roleVersion += 1;
     merchant(Number(switchBranch.value)).catch(error => showNotice(error.message));
   };
+  const pause = body => async () => {
+    await api('/food/merchant/branches/' + branch.id + '/pause', { body });
+    await merchant(branch.id);
+  };
+  const settings = branch.role === 'manager' ? [
+    button(branch.pause_delivery ? 'Resume delivery' : 'Pause delivery', pause({ fulfillment_type: 'delivery', paused: !branch.pause_delivery })),
+    button(branch.pause_pickup ? 'Resume pickup' : 'Pause pickup', pause({ fulfillment_type: 'pickup', paused: !branch.pause_pickup })),
+    ...(branch.missed_order_pause ? [button('Confirm branch ready and resume', pause({ resume_missed_orders: true }), { primary: true })] : []),
+  ] : [];
   render(heading('Restaurant inbox', 1), paragraph(branch.name + ' · ' + branch.address),
-    container('toolbar row', inputLabel('Branch', switchBranch), button('Enable order sound', sound), button('Menu availability', showAvailability)),
+    container('toolbar row', inputLabel('Branch', switchBranch), button('Enable order sound', sound), button('Menu availability', showAvailability), ...settings),
     container('stack', menuPanel, list));
   await load(roleVersion);
   poll(load);
@@ -478,6 +532,10 @@ async function driver() {
           }, { primary: true }),
         ));
       }
+      controls.push(...caseStatuses(job.cases), issueForm(['wrong_pin', 'customer_unreachable', 'missing_pin', ...sharedIssues], async body => {
+        await api('/food/driver/orders/' + job.id + '/issue', { body });
+        await load(version);
+      }));
       list.replaceChildren(card(
         heading('Order #' + job.id), paragraph(stateNames[job.status]), paragraph('Pickup · ' + job.branch_address),
         paragraph('Delivery · ' + job.delivery_address), paragraph('COD · ' + formatMoney(job.total_minor)),
@@ -501,13 +559,22 @@ async function driver() {
 async function ops() {
   const list = container('stack');
   const setup = container('stack');
+  const casesPanel = container('stack');
+  let caseSignature;
   const load = async version => {
-    const { orders, branches, ledger } = await api('/local/ops');
+    const { orders, branches, ledger, cases } = await api('/local/ops');
     if (version !== roleVersion) return;
+    const signature = JSON.stringify(cases);
+    if (signature !== caseSignature && !casesPanel.contains(document.activeElement)) {
+      caseSignature = signature;
+      casesPanel.replaceChildren(heading('Order exceptions'),
+        ...(cases.length ? cases.map(renderCase) : [paragraph('No order exceptions.')]));
+    }
     list.replaceChildren(
       card(heading('Branches'), ...branches.map(branch => paragraph(
         branch.restaurant + ' · ' + branch.name + ' · ' +
-        [branch.delivery_enabled ? 'Delivery ' + branch.max_delivery_metres / 1000 + ' km' : null, branch.pickup_enabled ? 'Self Pickup' : null].filter(Boolean).join(' / '),
+        [branch.delivery_enabled ? 'Delivery ' + branch.max_delivery_metres / 1000 + ' km' : null, branch.pickup_enabled ? 'Self Pickup' : null,
+          branch.missed_order_pause ? 'Paused after missed orders' : null].filter(Boolean).join(' / '),
       ))),
       card(heading('Collected cash'),
         paragraph('Driver COD · ' + formatMoney(ledger.driver_cod_collected || 0)),
@@ -520,6 +587,46 @@ async function ops() {
       )),
     );
   };
+  function renderCase(issue) {
+    const summary = [
+      heading('Order #' + issue.order_id + ' · ' + issueLabels[issue.reason], 3),
+      paragraph(issue.branch + ' · ' + issue.reporter_type + ' · ' + issue.status, 'muted'),
+    ];
+    if (issue.note) summary.push(paragraph(issue.note));
+    if (issue.resolution_note) summary.push(paragraph(issue.resolution_note));
+    if (issue.platform_minor !== null) {
+      summary.push(paragraph('Prepared-food cost · Merchant ' + formatMoney(issue.merchant_minor) + ' · GoRide ' + formatMoney(issue.platform_minor)));
+    }
+    if (issue.status !== 'open') return card(...summary);
+    const canCancel = ['preparing', 'ready', 'picked_up'].includes(issue.order_status);
+    const canRetry = issue.reason === 'no_bike' && issue.order_status === 'ready';
+    const choices = canRetry ? [['retry_dispatch', 'Retry bike dispatch']] : [['handled', 'Mark handled']];
+    if (canCancel) choices.push(['cancel_order', 'Cancel order']);
+    const decision = select(choices, choices[0][0]);
+    const note = element('textarea', null, { maxlength: 500, rows: 2 });
+    const merchant = element('input', null, { type: 'number', min: 0, step: '.01', placeholder: '0' });
+    const platform = element('input', null, { type: 'number', min: 0, step: '.01', placeholder: '0' });
+    const custody = element('input', null, { type: 'checkbox' });
+    const costs = container('stack', paragraph('Enter zero for a party with no prepared-food cost.'),
+      container('inline', inputLabel('Merchant cost (PKR)', merchant), inputLabel('GoRide cost (PKR)', platform)),
+      ...(issue.order_status === 'picked_up' ? [element('label', null, { class: 'check' }, [custody, element('span', 'Collected package accounted for')])] : []));
+    costs.hidden = true;
+    decision.onchange = () => { costs.hidden = decision.value !== 'cancel_order'; };
+    const form = container('form', inputLabel('Resolution', decision), inputLabel('Resolution note', note), costs,
+      button('Save resolution', async () => {
+        if (decision.value === 'cancel_order' && (!merchant.value || !platform.value || !merchant.checkValidity() || !platform.checkValidity())) {
+          throw new Error('Enter both cost amounts, using zero where applicable.');
+        }
+        await api('/local/ops/cases/' + issue.id + '/resolve', { body: {
+          action: decision.value, note: note.value,
+          merchant_minor: Math.round(Number(merchant.value) * 100), platform_minor: Math.round(Number(platform.value) * 100),
+          custody_confirmed: custody.checked,
+        } });
+        if (casesPanel.contains(document.activeElement)) document.activeElement.blur();
+        await load(roleVersion);
+      }, { primary: true }));
+    return card(...summary, element('details', null, {}, [element('summary', 'Resolve case'), form]));
+  }
   async function showSetup() {
     if (setup.childElementCount) return setup.replaceChildren();
     const restaurant = element('input', null, { required: true, maxlength: 160 });
@@ -562,7 +669,7 @@ async function ops() {
     setup.replaceChildren(card(heading('Register a test branch'), form));
   }
   render(heading('Food operations', 1), container('toolbar row', button('Add restaurant branch', showSetup, { primary: true })),
-    container('stack', setup, list));
+    container('stack', setup, casesPanel, list));
   await load(roleVersion);
   poll(load);
 }

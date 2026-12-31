@@ -20,7 +20,7 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   async function api(role, route, body, status = 200) {
     const headers = { Authorization: 'Bearer ' + tokens[role] };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const response = await fetch(base + '/food' + route, {
+    const response = await fetch(base + (route.startsWith('/local/') ? route : '/food' + route), {
       method: body === undefined ? 'GET' : 'POST', headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -36,6 +36,7 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
     };
   }
 
+  await api('merchant', '/merchant/branches/1/pause', { resume_missed_orders: true });
   const query = new URLSearchParams({ fulfillment_type: 'delivery', q: 'Zinger', lat: locations.nearby.lat, lng: locations.nearby.lng });
   assert.deepEqual((await api('customer', '/restaurants?' + query)).branches.map(branch => branch.id), [1]);
   query.set('lat', locations.tooFar.lat);
@@ -74,6 +75,8 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   assert.equal(jobs.current.id, deliveryId);
   assert.equal(jobs.current.delivery_address, locations.nearby.address);
   await api('bike', '/driver/orders/' + deliveryId + '/pickup', { code: jobs.current.pickup_code });
+  const driverIssue = await api('bike', '/driver/orders/' + deliveryId + '/issue', { reason: 'wrong_pin', note: 'Address confirmed with customer.' });
+  assert.equal(driverIssue.status, 'open');
   const inTransit = await api('customer', '/orders/' + deliveryId);
   assert.equal(inTransit.status, 'picked_up');
   await api('bike', '/driver/orders/' + deliveryId + '/deliver', { code: inTransit.handoff_code, cash_received: true });
@@ -87,15 +90,69 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   await api('merchant', pickupPath + '/ready', {});
   await tick();
   assert.equal((await api('bike', '/driver/jobs')).offers.some(offer => offer.id === pickup.id), false);
+  await pool.execute("UPDATE food_orders SET ready_at=UTC_TIMESTAMP(3)-INTERVAL 31 MINUTE WHERE id=?", [pickup.id]);
+  await tick();
   const ready = await api('customer', '/orders/' + pickup.id);
+  assert.ok(ready.cases.some(issue => issue.reason === 'pickup_no_show' && issue.status === 'open'));
   await api('merchant', pickupPath + '/collect', { code: ready.handoff_code, cash_received: false }, 400);
   await api('merchant', pickupPath + '/collect', { code: ready.handoff_code, cash_received: true });
-  assert.equal((await api('customer', '/orders/' + pickup.id)).status, 'collected');
+  const collected = await api('customer', '/orders/' + pickup.id);
+  assert.equal(collected.status, 'collected');
+  assert.ok(collected.cases.some(issue => issue.reason === 'pickup_no_show' && issue.status === 'resolved'));
   const [ledger] = await pool.execute('SELECT entry_type,amount_minor FROM food_ledger_entries WHERE order_id=?', [pickup.id]);
   assert.ok(ledger.some(entry => entry.entry_type === 'merchant_cash_collected' && entry.amount_minor === 85000));
 
+  const pausePath = '/merchant/branches/1/pause';
+  await api('other', pausePath, { fulfillment_type: 'pickup', paused: true }, 403);
+  await api('merchant', pausePath, { fulfillment_type: 'pickup', paused: true });
+  await api('customer', '/quotes', basket('pickup'), 409);
+  const unassignedQuote = await api('customer', '/quotes', basket('delivery'));
+  await api('merchant', pausePath, { fulfillment_type: 'pickup', paused: false });
+  const unassigned = await api('customer', '/orders', { quote_id: unassignedQuote.quote_id, idempotency_key: randomUUID() });
+  const unassignedPath = '/merchant/branches/1/orders/' + unassigned.id;
+  await api('merchant', unassignedPath + '/accept', { prep_minutes: 5 });
+  await api('merchant', unassignedPath + '/issue', { reason: 'item_unavailable', note: 'A requested option is unavailable.' });
+  await api('merchant', unassignedPath + '/ready', {});
+  const customerIssuePath = '/orders/' + unassigned.id + '/issues';
+  const cancelReport = { reason: 'cancel_request', note: 'Please cancel the delayed order.' };
+  await api('other', customerIssuePath, cancelReport, 404);
+  const reported = await api('customer', customerIssuePath, cancelReport);
+  const duplicate = await api('customer', customerIssuePath, cancelReport);
+  assert.equal(reported.id, duplicate.id);
+
+  const setDispatchLate = () => pool.execute("UPDATE food_orders SET dispatch_deadline_at=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=?", [unassigned.id]);
+  await setDispatchLate();
+  await tick();
+  const findBikeCase = async () => (await api('customer', '/orders/' + unassigned.id)).cases.find(issue => issue.reason === 'no_bike');
+  const bikeCase = await findBikeCase();
+  assert.equal(bikeCase.status, 'open');
+  await api('bike', '/driver/offers/' + unassigned.id + '/accept', {}, 409);
+  const resolvePath = '/local/ops/cases/' + bikeCase.id + '/resolve';
+  await api('customer', resolvePath, { action: 'retry_dispatch', note: 'Retry.' }, 403);
+  await api('ops', resolvePath, { action: 'retry_dispatch', note: 'Try again in the current zone.' });
+  assert.equal((await findBikeCase()).status, 'resolved');
+  await setDispatchLate();
+  await tick();
+  assert.equal((await findBikeCase()).status, 'open');
+  const decision = { action: 'cancel_order', note: 'No bike after retry. Review with branch.', merchant_minor: 10000, platform_minor: 15000 };
+  await api('ops', resolvePath, { ...decision, platform_minor: 1000000 }, 400);
+  await api('ops', resolvePath, decision);
+  await api('ops', resolvePath, decision);
+  const cancelled = await api('customer', '/orders/' + unassigned.id);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.payment.state, 'void');
+  const [[cost]] = await pool.execute('SELECT merchant_minor,platform_minor FROM food_order_cost_decisions WHERE order_id=?', [unassigned.id]);
+  assert.deepEqual(cost, { merchant_minor: 10000, platform_minor: 15000 });
+  const [[redemption]] = await pool.execute('SELECT state FROM food_promotion_redemptions WHERE order_id=?', [unassigned.id]);
+  assert.equal(redemption.state, 'released');
+
   const lastQuote = await api('customer', '/quotes', basket('pickup'));
   const expired = await api('customer', '/orders', { quote_id: lastQuote.quote_id, idempotency_key: randomUUID() });
+  await pool.execute('UPDATE food_orders SET response_by=UTC_TIMESTAMP(3)+INTERVAL 20 SECOND WHERE id=? AND customer_id=?', [expired.id, people.customer]);
+  await tick();
+  const late = await api('customer', '/orders/' + expired.id);
+  assert.ok(late.cases.some(issue => issue.reason === 'restaurant_unresponsive' && issue.status === 'open'));
+  assert.equal(late.status, 'awaiting_restaurant');
   await pool.execute('UPDATE food_orders SET response_by=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=? AND customer_id=?', [expired.id, people.customer]);
   await tick();
   const final = await api('customer', '/orders/' + expired.id);
@@ -116,7 +173,20 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   const registered = await opsRequest('ops');
   assert.equal(registered.status, 201);
   const { data: branch } = await registered.json();
-  assert.equal((await api('customer', '/branches/' + branch.id + '/menu?fulfillment_type=pickup')).items[0].price_minor, 44000);
+  const branchMenu = await api('customer', '/branches/' + branch.id + '/menu?fulfillment_type=pickup');
+  assert.equal(branchMenu.items[0].price_minor, 44000);
   assert.ok((await api('merchant', '/merchant/branches')).some(entry => entry.id === branch.id));
   await api('customer', '/branches/' + branch.id + '/menu?fulfillment_type=delivery', undefined, 409);
+  const newBranchBasket = { branch_id: branch.id, fulfillment_type: 'pickup', items: [{ item_id: branchMenu.items[0].id, quantity: 1 }] };
+  for (let count = 0; count < 3; count += 1) {
+    const { quote_id } = await api('customer', '/quotes', newBranchBasket);
+    const missed = await api('customer', '/orders', { quote_id, idempotency_key: randomUUID() });
+    await pool.execute('UPDATE food_orders SET response_by=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=?', [missed.id]);
+    await tick();
+  }
+  await api('customer', '/quotes', newBranchBasket, 409);
+  const pausedBranch = (await api('merchant', '/merchant/branches')).find(entry => entry.id === branch.id);
+  assert.equal(pausedBranch.missed_order_pause, 1);
+  await api('merchant', '/merchant/branches/' + branch.id + '/pause', { resume_missed_orders: true });
+  assert.equal((await api('customer', '/quotes', newBranchBasket)).total_minor, 44000);
 });

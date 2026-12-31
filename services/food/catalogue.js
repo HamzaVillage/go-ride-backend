@@ -25,6 +25,7 @@ function coordinates(value) {
 
 const branchColumns = 'b.id, b.restaurant_id, b.name, r.name AS restaurant_name, b.address, b.latitude, b.longitude, b.prep_minutes';
 const enabledColumn = type => type === 'delivery' ? 'delivery_enabled' : 'pickup_enabled';
+const pauseColumn = type => type === 'delivery' ? 'pause_delivery' : 'pause_pickup';
 
 async function open(db, branchId, type) {
   const [{ local_date: date, local_time: time, weekday }] = await rows(db, `SELECT
@@ -60,7 +61,8 @@ function catalogue(db, routeFor) {
     const match = '%' + search.replace(/[=%_]/g, '=$&') + '%';
     const branches = await rows(db, `SELECT ${branchColumns}, b.max_delivery_metres
       FROM food_branches b JOIN food_restaurants r ON r.id=b.restaurant_id
-      WHERE r.active AND b.${enabledColumn(type)} AND b.id > ?
+      LEFT JOIN food_branch_operations bo ON bo.branch_id=b.id
+      WHERE r.active AND b.${enabledColumn(type)} AND NOT COALESCE(bo.${pauseColumn(type)},0) AND NOT COALESCE(bo.missed_order_pause,0) AND b.id > ?
       AND (r.name LIKE ? ESCAPE '=' OR b.name LIKE ? ESCAPE '=' OR EXISTS (
         SELECT 1 FROM food_branch_menu_items bmi JOIN food_menu_items i ON i.id=bmi.item_id
         JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
@@ -82,7 +84,9 @@ function catalogue(db, routeFor) {
   async function branch(connection, branchId, type) {
     const result = await one(connection, `SELECT ${branchColumns}, b.max_delivery_metres, b.capacity
       FROM food_branches b JOIN food_restaurants r ON r.id=b.restaurant_id
-      WHERE b.id=? AND b.${enabledColumn(type)} AND r.active`, [branchId]);
+      LEFT JOIN food_branch_operations bo ON bo.branch_id=b.id
+      WHERE b.id=? AND b.${enabledColumn(type)} AND r.active
+      AND NOT COALESCE(bo.${pauseColumn(type)},0) AND NOT COALESCE(bo.missed_order_pause,0)`, [branchId]);
     if (!result || !(await open(connection, branchId, type))) throw fail(409, 'This branch is currently unavailable for the selected method.');
     return result;
   }

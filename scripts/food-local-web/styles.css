@@ -68,3 +68,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 li + li { margin-top: .4rem; }
 @media (max-width: 620px) { header { align-items: flex-start; flex-direction: column; } main { margin-top: 1.4rem; } }
+
+[hidden] { display: none !important; }
+details > summary { cursor: pointer; font-weight: 600; }
+details[open] > summary { margin-bottom: .6rem; }
