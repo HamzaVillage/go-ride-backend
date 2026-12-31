@@ -1,0 +1,46 @@
+# GoRide Food local pilot
+
+The pilot uses a dedicated MariaDB schema named `goride_food_local` and fixture GoRide accounts. The pilot commands connect through a Unix socket and bind the web server to loopback. They do not read the production database environment file.
+
+## Run
+
+With MariaDB installed, initialise a private local data directory and run MariaDB with TCP networking disabled. Run the database command in its own terminal.
+
+```sh
+mkdir -p /private/tmp/goride-food-local
+mariadb-install-db --no-defaults --datadir=/private/tmp/goride-food-local/data --auth-root-authentication-method=normal --skip-test-db
+mariadbd --no-defaults --skip-networking --datadir=/private/tmp/goride-food-local/data --socket=/private/tmp/goride-food-local/db.sock --pid-file=/private/tmp/goride-food-local/db.pid
+```
+
+The install command is needed for a new directory. If the isolated server is already running, use its existing socket. Use `FOOD_LOCAL_DB_SOCKET` to configure a different local socket.
+
+From `goRide-Backend`, run:
+
+```sh
+npm run setup:food:local
+npm run food:local
+```
+
+Open [the local Food pilot](http://127.0.0.1:4107). Set `FOOD_LOCAL_PORT` if port 4107 is in use. The setup uses the repository's schema-only GoRide SQL file to establish existing table definitions before installing Food tables. The development server seeds synthetic accounts, restaurants, menus and promotions. Repeated startup preserves orders.
+
+## Exercise the flows
+
+Open the customer, restaurant and bike views in separate tabs to see updates at each step.
+
+1. In **Customer**, search for Zinger or Burger House. Select Large and Extra cheese, request a quote and place the COD order. The seeded 3.6 km address is eligible for Burger House's 4 km road limit. The 4.3 km address is outside that limit.
+2. In **Restaurant**, enable order sound, accept the order with five minutes prep, and mark it Ready. The tablet inbox refreshes while open. The restaurant can mark items sold out from Menu availability.
+3. In **Bike driver**, go online, accept the offer, verify the branch pickup code and confirm pickup. Read the delivery PIN from the Customer order, record cash received and complete delivery.
+4. Repeat with **Self Pickup**. Once Ready, the customer sees a collection code. Restaurant staff verifies it, records counter payment and completes collection.
+5. In **Ops**, check order status and cash figures. Register a test branch to try a different coverage limit or fulfillment mode. The branch uses the Gulberg fixture pin and starts with one test menu item. Choose the branch from the restaurant inbox selector.
+
+Run the HTTP integration test against the isolated database:
+
+```sh
+FOOD_LOCAL_TEST=1 node --test tests/food-local.test.js
+```
+
+Run the integration test before placing interactive orders or while all other pilot orders are complete. The fixture users and their orders are shared by the integration test and the web pilot.
+
+## Pilot boundaries
+
+The routing adapter returns predefined results for the two test addresses. The local web app uses synthetic role sessions, foreground inbox polling, and an in-browser sound. The native app entry point, live route provider, background push, backup-contact escalation, city-to-city assignment coordination, prepaid payments, refunds, approved payouts and production feature activation are later integration steps. Local ledger records support testing COD and counter capture, item totals and discounts. The Ops cash view displays accumulated pilot collections.

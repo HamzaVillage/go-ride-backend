@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>GoRide Food · Local pilot</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/pilot.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><strong>GoRide Food</strong><span>Local pilot</span></div>
+    <nav aria-label="Role">
+      <button data-role="customer" aria-pressed="true">Customer</button>
+      <button data-role="merchant" aria-pressed="false">Restaurant</button>
+      <button data-role="bike" aria-pressed="false">Bike driver</button>
+      <button data-role="ops" aria-pressed="false">Ops</button>
+    </nav>
+  </header>
+  <main id="screen">
+    <p>Loading local Food pilot…</p>
+  </main>
+  <p id="notice" role="status" aria-live="polite" hidden></p>
+</body>
+</html>
