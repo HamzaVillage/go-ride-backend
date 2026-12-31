@@ -25,12 +25,13 @@ const terminal = new Set(['delivered', 'collected', 'expired', 'rejected', 'canc
 let role = 'customer';
 let mode = 'delivery';
 let addressKey = 'nearby';
-let search = '';
 let selectedCategory = '';
 let offersOnly = false;
 let discoveryRequest = 0;
 let knownCategories = new Set();
 let menu;
+let menuBranch;
+let menuBack;
 let cart = [];
 let orderId;
 let quote;
@@ -41,12 +42,12 @@ let audioContext;
 let seenPending = new Set();
 let fixture;
 
-async function api(route, { body, as = role } = {}) {
+async function api(route, { body, as = role, signal } = {}) {
   const headers = {};
   if (fixture.tokens[as]) headers.Authorization = 'Bearer ' + fixture.tokens[as];
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(new URL(route.slice(1), apiRoot), {
-    method: body === undefined ? 'GET' : 'POST',
+    method: body === undefined ? 'GET' : 'POST', signal,
     headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload = await response.json();
@@ -135,17 +136,31 @@ function invalidateQuote() {
   requestKey = undefined;
 }
 
-async function changeFulfillment(next) {
-  if (next === mode) return;
-  if (cart.length && !window.confirm('Switch fulfillment method and start a new cart?')) return;
+function setFulfillment(next) {
+  if (next === mode) return false;
+  if (cart.length && !window.confirm('Switch fulfillment method and start a new cart?')) return false;
   mode = next;
   knownCategories = new Set();
   selectedCategory = '';
   menu = undefined;
   cart = [];
   invalidateQuote();
-  await discovery();
+  return true;
 }
+
+function discoveryQuery(type = mode) {
+  const query = new URLSearchParams({ fulfillment_type: type });
+  if (type === 'delivery') {
+    const { lat, lng } = fixture.locations[addressKey];
+    query.set('lat', lat);
+    query.set('lng', lng);
+  }
+  return query;
+}
+
+const estimateMinutes = branch => branch.prep_minutes + (mode === 'delivery' ? Math.ceil(branch.route_seconds / 60) : 0);
+const fulfillmentPrice = branch => mode === 'pickup' ? 'Pay at pickup'
+  : branch.delivery_fee_minor === 0 ? 'Free delivery' : formatMoney(branch.delivery_fee_minor) + ' delivery';
 
 function categoryAppearance(category = '') {
   if (/burger|sandwich/i.test(category)) return { icon: '🍔', tone: 'amber' };
@@ -161,9 +176,25 @@ function symbol(value) {
   return element('span', value, { 'aria-hidden': 'true' });
 }
 
-function foodVisual(category, className) {
+function foodVisual(category, className, photo) {
   const { icon, tone } = categoryAppearance(category);
-  return container(className + ' tone-' + tone, symbol(icon));
+  const fallback = symbol(icon);
+  const visual = container(className + ' tone-' + tone, fallback);
+  if (!photo) return visual;
+  const uploadRoot = new URL('uploads/', apiRoot);
+  let url;
+  try {
+    url = new URL(photo, apiRoot);
+  } catch {
+    return visual;
+  }
+  if (url.origin !== uploadRoot.origin || !url.pathname.startsWith(uploadRoot.pathname)) return visual;
+  const image = element('img', null, { alt: '', loading: 'lazy' });
+  image.addEventListener('load', () => { fallback.hidden = true; }, { once: true });
+  image.addEventListener('error', () => image.remove(), { once: true });
+  image.src = url.href;
+  visual.append(image);
+  return visual;
 }
 
 function cartBar() {
@@ -177,14 +208,9 @@ async function discovery() {
   clearPoll();
   const version = roleVersion;
   const request = ++discoveryRequest;
-  const query = new URLSearchParams({ q: search, fulfillment_type: mode });
+  const query = discoveryQuery();
   if (selectedCategory) query.set('category', selectedCategory);
   if (offersOnly) query.set('offers', '1');
-  if (mode === 'delivery') {
-    const { lat, lng } = fixture.locations[addressKey];
-    query.set('lat', lat);
-    query.set('lng', lng);
-  }
   const { branches, next_cursor: nextCursor } = await api('/food/restaurants?' + query);
   const current = () => version === roleVersion && request === discoveryRequest;
   if (!current()) return;
@@ -209,23 +235,13 @@ async function discovery() {
   const historyButton = button('Order history', history, { className: 'market-history' });
   historyButton.prepend(symbol('◷'));
 
-  const delivery = button('Delivery', () => changeFulfillment('delivery'), { className: 'market-mode' });
+  const delivery = button('Delivery', () => { if (setFulfillment('delivery')) return discovery(); }, { className: 'market-mode' });
   delivery.setAttribute('aria-pressed', String(mode === 'delivery'));
-  const pickup = button('Self Pickup', () => changeFulfillment('pickup'), { className: 'market-mode' });
+  const pickup = button('Self Pickup', () => { if (setFulfillment('pickup')) return discovery(); }, { className: 'market-mode' });
   pickup.setAttribute('aria-pressed', String(mode === 'pickup'));
 
-  const queryInput = element('input', null, {
-    type: 'search', value: search, placeholder: 'Search restaurants or dishes', maxlength: '100',
-    'aria-label': 'Search restaurants or dishes', enterkeyhint: 'search',
-  });
-  const form = element('form', null, { class: 'market-search' }, [
-    symbol('⌕'), queryInput, element('button', 'Search', { type: 'submit' }),
-  ]);
-  form.onsubmit = event => {
-    event.preventDefault();
-    search = queryInput.value.trim();
-    discovery().catch(error => showNotice(error.message));
-  };
+  const searchButton = button('Search restaurants or dishes', () => openFoodSearch(), { className: 'market-search-launch' });
+  searchButton.prepend(symbol('⌕'));
 
   function filterCategory(name) {
     selectedCategory = name;
@@ -260,31 +276,14 @@ async function discovery() {
 
   const results = container('grid market-restaurant-grid');
   function appendBranches(items) {
-    results.append(...items.map(branch => {
-      const names = branch.categories ?? [];
-      const time = branch.prep_minutes + (mode === 'delivery' ? Math.ceil(branch.route_seconds / 60) : 0);
-      const visual = foodVisual(names[0], 'market-restaurant-art');
-      if (branch.offer) visual.append(element('span', 'Up to ' + branch.offer.percent_off + '% off', { class: 'market-offer-chip' }));
-      return container('market-restaurant',
-        visual,
-        container('market-restaurant-info',
-          heading(branch.restaurant_name, 3),
-          paragraph([branch.name, ...names.slice(0, 2)].join(' · '), 'muted'),
-          container('market-stat-row',
-            pill(time + ' min est.'),
-            pill(mode === 'delivery' ? formatMoney(branch.delivery_fee_minor) + ' delivery' : 'Pay at pickup')),
-          button('View menu', () => openMenu(branch.id), { className: 'market-menu-link' }),
-        ),
-      );
-    }));
+    results.append(...items.map(branch => restaurantCard(branch)));
   }
   appendBranches(branches);
   if (!branches.length && !nextCursor) {
     results.append(container('market-empty', foodVisual('', 'market-category-icon'),
       heading('No restaurants found', 3),
       paragraph('Try another search, delivery address or fulfillment method.'),
-      ...(search || selectedCategory || offersOnly ? [button('Clear filters', () => {
-        search = '';
+      ...(selectedCategory || offersOnly ? [button('Clear filters', () => {
         selectedCategory = '';
         offersOnly = false;
         return discovery();
@@ -307,55 +306,375 @@ async function discovery() {
   render(
     container('market-top', container('market-topline', location, historyButton),
       heading('Find food', 1),
-      container('market-modes', delivery, pickup), form),
+      container('market-modes', delivery, pickup), searchButton),
     hero,
     container('market-section', heading('Browse categories'), categories),
-    container('market-section', heading(search ? 'Search results' : offersOnly ? 'Restaurant offers' : 'Restaurants near you'), results, more),
+    container('market-section', heading(offersOnly ? 'Restaurant offers' : 'Restaurants near you'), results, more),
     cartBar(),
   );
   window.scrollTo(0, 0);
 }
 
-async function openMenu(branchId) {
+function restaurantCard(branch, { back, dishes = [] } = {}) {
+  const names = branch.categories ?? [];
+  const visual = foodVisual(names[0], 'market-restaurant-art');
+  if (branch.offer) visual.append(element('span', 'Up to ' + branch.offer.percent_off + '% off', { class: 'market-offer-chip' }));
+  return container('market-restaurant',
+    visual,
+    container('market-restaurant-info',
+      heading(branch.restaurant_name, 3),
+      paragraph([branch.name, ...names.slice(0, 2)].join(' · '), 'muted'),
+      container('market-stat-row', pill(estimateMinutes(branch) + ' min est.'), pill(fulfillmentPrice(branch))),
+      ...(dishes.length ? [container('search-preview-dishes', ...dishes.slice(0, 3).map(item =>
+        button(item.name + ' · ' + formatMoney(item.price_minor),
+          () => openMenu(branch, { back, itemId: item.id }))))] : []),
+      button('View menu', () => openMenu(branch, { back }), { className: 'market-menu-link' }),
+    ),
+  );
+}
+
+function matchedName(parent, name, query) {
+  const position = name.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
+  if (position < 0 || !query) {
+    parent.textContent = name;
+    return;
+  }
+  parent.append(name.slice(0, position), element('strong', name.slice(position, position + query.length)),
+    name.slice(position + query.length));
+}
+
+function openFoodSearch(saved = {}) {
+  clearPoll();
   discoveryRequest += 1;
+  const state = { query: '', tab: 'restaurants', sort: 'relevant', deals: false, free: false, ...saved };
+  let timer;
+  let controller;
+  let submitted = Boolean(saved.query);
+  let pages;
+  const input = element('input', null, {
+    type: 'search', value: state.query, placeholder: 'Restaurant or dish',
+    'aria-label': 'Search restaurants or dishes', maxlength: '100', enterkeyhint: 'search',
+  });
+  const left = button('←', () => { controller?.abort(); return discovery(); },
+    { ariaLabel: 'Back to Food', className: 'search-back' });
+  const clear = button('×', () => {
+    input.value = '';
+    queueSuggestions();
+    input.focus();
+  }, { ariaLabel: 'Clear search', className: 'search-clear' });
+  clear.hidden = !input.value;
+  const form = element('form', null, { class: 'food-search-form' }, [
+    left, container('food-search-input', symbol('⌕'), input, clear),
+    element('button', 'Search', { type: 'submit', class: 'food-search-submit' }),
+  ]);
+  const results = container('food-search-content');
+  results.setAttribute('aria-live', 'polite');
+  const controls = container('food-search-controls');
+  const closeRequest = () => {
+    clearTimeout(timer);
+    controller?.abort();
+  };
+  const back = () => openFoodSearch({ ...state });
+  const current = () => screen.contains(input);
+
+  function searchParams() {
+    const query = discoveryQuery();
+    query.set('q', state.query);
+    query.set('include_dishes', '1');
+    if (submitted && state.deals) query.set('offers', '1');
+    if (submitted && state.free && mode === 'delivery') query.set('free_delivery', '1');
+    return query;
+  }
+
+  function showSuggestions(payload) {
+    const branches = new Map(payload.branches.map(branch => [branch.id, branch]));
+    const suggestions = [
+      ...payload.branches.slice(0, 4).map(branch => [branch.restaurant_name, branch.name + ' · Restaurant', '▦',
+        () => { submitted = true; return openMenu(branch, { back }); }]),
+      ...payload.dishes.slice(0, 5).map(item => [item.name, branches.get(item.branch_id).restaurant_name + ' · Dish', '⌕',
+        () => { submitted = true; return openMenu(branches.get(item.branch_id), { back, itemId: item.id }); }]),
+    ];
+    results.replaceChildren(
+      ...(suggestions.length ? [heading('Suggestions', 2), ...suggestions.map(([name, meta, glyph, action]) => {
+        const suggestion = button('', action, { className: 'food-suggestion' });
+        const title = element('span', null, { class: 'suggestion-name' });
+        matchedName(title, name, state.query);
+        suggestion.append(container('suggestion-icon', symbol(glyph)), container('suggestion-copy', title, paragraph(meta, 'muted')), symbol('↗'));
+        return suggestion;
+      })] : [paragraph('No matching restaurants or dishes.', 'muted')]),
+    );
+  }
+
+  function queueSuggestions() {
+    closeRequest();
+    submitted = false;
+    pages = null;
+    controls.replaceChildren();
+    state.query = input.value.trim();
+    clear.hidden = !input.value;
+    if (state.query.length < 2) {
+      results.replaceChildren(paragraph('Enter a restaurant name or dish.', 'muted'));
+      return;
+    }
+    const query = searchParams();
+    const pending = new AbortController();
+    controller = pending;
+    timer = setTimeout(async () => {
+      try {
+        const payload = await api('/food/restaurants?' + query, { signal: pending.signal });
+        if (current() && !submitted && !pending.signal.aborted) showSuggestions(payload);
+      } catch (error) {
+        if (error.name !== 'AbortError' && current()) showNotice(error.message);
+      }
+    }, 220);
+  }
+
+  function pressFilter(label, active, action) {
+    const control = button(label, action, { className: 'food-search-chip' });
+    control.setAttribute('aria-pressed', String(active));
+    return control;
+  }
+
+  function drawResults() {
+    const tabBar = container('food-search-tabs', ...['restaurants', 'dishes'].map(tab =>
+      pressFilter(tab === 'restaurants' ? 'Restaurants' : 'Dishes', state.tab === tab, () => {
+        state.tab = tab;
+        drawResults();
+      })));
+    const sort = select([
+      ['relevant', 'Default order'], ['fastest', 'Shortest estimate'],
+      ...(mode === 'delivery' ? [['fee', 'Lowest delivery fee']] : []),
+    ], state.sort);
+    sort.setAttribute('aria-label', 'Sort results shown');
+    sort.onchange = () => { state.sort = sort.value; drawResults(); };
+    const filters = container('food-search-filters',
+      pressFilter('Delivery', mode === 'delivery', () => {
+        if (setFulfillment('delivery')) return submitSearch();
+      }),
+      pressFilter('Self Pickup', mode === 'pickup', () => {
+        if (setFulfillment('pickup')) {
+          if (state.sort === 'fee') state.sort = 'relevant';
+          return submitSearch();
+        }
+      }),
+      sort,
+      pressFilter('Offers', state.deals, () => { state.deals = !state.deals; return submitSearch(); }),
+      ...(mode === 'delivery' ? [pressFilter('Free delivery', state.free, () => { state.free = !state.free; return submitSearch(); })] : []),
+    );
+    controls.replaceChildren(tabBar, filters);
+    const sortedBranches = [...pages.branches];
+    if (state.sort === 'fastest') sortedBranches.sort((a, b) => estimateMinutes(a) - estimateMinutes(b));
+    if (state.sort === 'fee' && mode === 'delivery') sortedBranches.sort((a, b) => a.delivery_fee_minor - b.delivery_fee_minor);
+    const byBranch = new Map();
+    for (const dish of pages.dishes) {
+      if (!byBranch.has(dish.branch_id)) byBranch.set(dish.branch_id, []);
+      byBranch.get(dish.branch_id).push(dish);
+    }
+    const total = state.tab === 'restaurants' ? sortedBranches.length : pages.dishes.length;
+    const entries = state.tab === 'restaurants' ? sortedBranches.map(branch =>
+      restaurantCard(branch, { back, dishes: byBranch.get(branch.id) })) : sortedBranches.flatMap(branch =>
+      (byBranch.get(branch.id) ?? []).map(dish => container('food-dish-result',
+        foodVisual(dish.category, 'market-category-icon'),
+        container('food-dish-copy', heading(dish.name, 3),
+          paragraph(branch.restaurant_name + ' · ' + branch.name, 'muted'), paragraph(formatMoney(dish.price_minor))),
+        button('View dish', () => openMenu(branch, { back, itemId: dish.id })))));
+    const next = pages.next_cursor ? [button('Load more results', async () => {
+      const query = searchParams();
+      query.set('after', pages.next_cursor);
+      const old = pages;
+      const nextPage = await api('/food/restaurants?' + query);
+      if (!current() || pages !== old) return;
+      pages = { branches: [...old.branches, ...nextPage.branches], dishes: [...old.dishes, ...nextPage.dishes], next_cursor: nextPage.next_cursor };
+      drawResults();
+    })] : [];
+    const resultType = state.tab === 'restaurants'
+      ? total === 1 ? 'restaurant' : 'restaurants'
+      : total === 1 ? 'dish' : 'dishes';
+    results.replaceChildren(heading(state.query ? 'Results for “' + state.query + '”' : 'Explore food', 2),
+      paragraph(total + ' ' + resultType + (pages.next_cursor ? ' shown' : ''), 'muted'),
+      ...(entries.length ? [container(state.tab === 'restaurants' ? 'food-result-restaurants' : 'food-result-dishes', ...entries)]
+        : [container('market-empty', heading('No matches', 3), paragraph('Try another search or change the filters.'))]),
+      ...next);
+  }
+
+  async function submitSearch() {
+    closeRequest();
+    submitted = true;
+    state.query = input.value.trim();
+    input.blur();
+    const pending = new AbortController();
+    controller = pending;
+    try {
+      const payload = await api('/food/restaurants?' + searchParams(), { signal: pending.signal });
+      if (!current() || pending.signal.aborted) return;
+      pages = payload;
+      drawResults();
+    } catch (error) {
+      if (error.name !== 'AbortError' && current()) showNotice(error.message);
+    }
+  }
+
+  input.oninput = queueSuggestions;
+  form.onsubmit = event => { event.preventDefault(); submitSearch(); };
+  render(container('food-search-page', form, controls, results), cartBar());
+  window.scrollTo(0, 0);
+  if (submitted) submitSearch();
+  else {
+    input.focus();
+    queueSuggestions();
+  }
+}
+
+async function openMenu(branch, { back = discovery, itemId } = {}) {
+  const request = ++discoveryRequest;
   const version = roleVersion;
-  const result = await api('/food/branches/' + branchId + '/menu?fulfillment_type=' + mode);
-  if (version !== roleVersion) return;
-  if (cart.length && menu?.branch.id !== branchId) {
+  const selectedMode = mode;
+  const result = await api('/food/branches/' + branch.id + '/menu?fulfillment_type=' + mode);
+  if (version !== roleVersion || selectedMode !== mode || request !== discoveryRequest) return;
+  if (cart.length && menu?.branch.id !== branch.id) {
     if (!window.confirm('Start a new cart for this branch?')) return;
     cart = [];
     invalidateQuote();
   }
   menu = result;
-  drawMenu();
-  window.scrollTo(0, 0);
+  menuBranch = branch;
+  menuBack = back;
+  drawMenu(itemId);
 }
 
-function drawMenu() {
-  const groups = new Map();
-  for (const item of menu.items) {
-    if (!groups.has(item.category)) groups.set(item.category, []);
-    groups.get(item.category).push(item);
+async function switchMenuMode(next) {
+  if (next === mode) return;
+  const branchId = menu.branch.id;
+  const query = discoveryQuery(next);
+  query.set('branch_id', branchId);
+  const { branches } = await api('/food/restaurants?' + query);
+  if (!menu || menu.branch.id !== branchId) return;
+  if (!branches.length) throw new Error('This branch is unavailable for ' + modeName(next).toLowerCase() + '.');
+  const back = menuBack;
+  if (setFulfillment(next)) await openMenu(branches[0], { back });
+}
+
+function pushMenuItem(item, quantity = 1, variant = null, addOns = []) {
+  const variantId = variant?.id ?? null;
+  const modifiers = addOns.map(box => box.option.id);
+  const previous = cart.find(line => line.item_id === item.id && line.variant_id === variantId &&
+    line.modifier_ids.length === modifiers.length && modifiers.every(id => line.modifier_ids.includes(id)));
+  if (previous) {
+    if (previous.quantity + quantity > 20) throw new Error('You can add up to 20 of this selection.');
+    previous.quantity += quantity;
+  } else {
+    if (cart.length >= 30) throw new Error('Your cart can hold up to 30 different selections.');
+    cart.push({
+      item_id: item.id, name: item.name, quantity, variant_id: variantId, modifier_ids: modifiers,
+      labels: [variant?.name, ...addOns.map(box => box.option.name)].filter(Boolean),
+    });
   }
-  const body = container('stack market-menu-list');
-  const jump = container('market-menu-categories');
-  for (const [category, items] of groups) {
-    const section = element('section', null, { class: 'market-menu-section' }, [heading(category)]);
-    jump.append(button(category, () => section.scrollIntoView({ block: 'start', behavior: 'smooth' })));
-    body.append(section);
-    for (const item of items) section.append(menuItem(item));
-  }
-  render(
-    container('market-menu-top', button('Back to search', discovery, { className: 'market-back' }),
-      container('market-menu-title', foodVisual(groups.keys().next().value, 'market-menu-emblem'),
-        container('market-menu-name', heading(menu.branch.restaurant_name, 1),
-          paragraph(menu.branch.address, 'muted'), pill(modeName(mode) + ' · ' + menu.branch.prep_minutes + ' min prep')))),
-    ...(groups.size ? [jump, body] : [container('market-empty', heading('Menu unavailable', 2))]),
-    cartBar(),
+  invalidateQuote();
+  document.querySelector('.market-cart-bar')?.remove();
+  screen.append(cartBar());
+  showNotice(item.name + ' added to your cart.');
+}
+
+function menuTile(item, featured = false) {
+  const options = item.variants.length || item.groups.length;
+  const add = item.sold_out ? pill('Sold out') : button('+', () => options ? customizeItem(item) : pushMenuItem(item),
+    { className: 'restaurant-quick-add', ariaLabel: (options ? 'Customize ' : 'Add ') + item.name });
+  const copy = container('restaurant-tile-copy',
+    heading(item.name, 3),
+    ...(!featured && item.description ? [paragraph(item.description, 'muted')] : []),
+    paragraph(formatMoney(item.price_minor), 'restaurant-item-price'),
   );
+  const tile = container(featured ? 'restaurant-featured-tile' : 'restaurant-menu-tile', copy,
+    container('restaurant-tile-actions', foodVisual(item.category, 'restaurant-item-symbol', item.photo_url), add));
+  if (!featured) tile.dataset.itemId = String(item.id);
+  return tile;
 }
 
-function menuItem(item) {
+function drawMenu(selectedItem) {
+  const menuSearch = element('input', null, {
+    type: 'search', placeholder: 'Search this menu', 'aria-label': 'Search this menu',
+  });
+  const jump = container('market-menu-categories restaurant-menu-tabs');
+  const content = container('restaurant-menu-content');
+  const pickup = button('Self Pickup', () => switchMenuMode('pickup'), { className: 'restaurant-mode-chip' });
+  pickup.setAttribute('aria-pressed', String(mode === 'pickup'));
+  const delivery = button('Delivery', () => switchMenuMode('delivery'), { className: 'restaurant-mode-chip' });
+  delivery.setAttribute('aria-pressed', String(mode === 'delivery'));
+
+  function fillMenu() {
+    const term = menuSearch.value.trim().toLocaleLowerCase();
+    const groups = new Map();
+    const itemsById = new Map(menu.items.map(item => [item.id, item]));
+    for (const item of menu.items) {
+      if (term && ![item.name, item.category, item.description].some(value => value?.toLocaleLowerCase().includes(term))) continue;
+      if (!groups.has(item.category)) groups.set(item.category, []);
+      groups.get(item.category).push(item);
+    }
+    jump.replaceChildren();
+    content.replaceChildren();
+
+    function appendSection(name, nodes) {
+      const section = element('section', null, { class: 'market-menu-section restaurant-menu-section' }, [
+        heading(name),
+        ...nodes,
+      ]);
+      const tab = button(name, () => {
+        for (const other of jump.children) other.setAttribute('aria-pressed', String(other === tab));
+        section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      });
+      tab.setAttribute('aria-pressed', String(!jump.children.length));
+      jump.append(tab);
+      content.append(section);
+    }
+
+    if (!term) {
+      const sections = [
+        ['Order again', menu.highlights?.recent ?? []],
+        ['Popular', menu.highlights?.popular ?? []],
+      ];
+      if (!sections.some(([, ids]) => ids.length)) {
+        sections.push(['Featured', menu.items.filter(item => !item.sold_out).slice(0, 3).map(item => item.id)]);
+      }
+      for (const [title, ids] of sections) {
+        const picks = ids.map(id => itemsById.get(id)).filter(Boolean);
+        if (picks.length) appendSection(title, [container('restaurant-featured-rail', ...picks.map(item => menuTile(item, true)))]);
+      }
+    }
+    for (const [category, items] of groups) {
+      appendSection(category, [container('restaurant-menu-grid', ...items.map(item => menuTile(item)))]);
+    }
+    if (!content.children.length) content.append(container('market-empty',
+      heading(term ? 'No dishes match that search' : 'Menu unavailable', 2)));
+  }
+
+  menuSearch.oninput = fillMenu;
+  fillMenu();
+  const category = menu.items[0]?.category;
+  render(
+    container('restaurant-profile',
+      container('restaurant-profile-top',
+        button('Back to results', menuBack || discovery, { className: 'restaurant-profile-back' }),
+        foodVisual(category, 'restaurant-profile-symbol'),
+        container('restaurant-profile-title', element('span', menu.branch.name, { class: 'profile-branch' }),
+          heading(menu.branch.restaurant_name, 1), paragraph(menu.branch.address)))),
+    container('restaurant-service-card',
+      container('restaurant-mode-switch', delivery, pickup),
+      container('restaurant-fulfillment-summary',
+        element('strong', estimateMinutes(menuBranch) + ' min estimated'), paragraph(fulfillmentPrice(menuBranch))),
+      ...(menuBranch.offer ? [container('restaurant-branch-offer', symbol('%'),
+        paragraph('Up to ' + menuBranch.offer.percent_off + '% off · Save up to ' + formatMoney(menuBranch.offer.cap_minor)))] : [])),
+    container('restaurant-sticky-menu',
+      container('food-search-input restaurant-search-input', symbol('⌕'), menuSearch), jump),
+    content, cartBar(),
+  );
+  window.scrollTo(0, 0);
+  if (selectedItem) {
+    const target = content.querySelector('[data-item-id="' + Number(selectedItem) + '"]');
+    target?.scrollIntoView({ block: 'start' });
+  }
+}
+
+function customizeItem(item) {
   const controls = [];
   const size = select(item.variants.map(variant => [variant.id, variant.name + ' · +' + formatMoney(variant.price_delta_minor)]), item.variants[0]?.id);
   if (item.variants.length) controls.push(inputLabel('Size', size));
@@ -397,27 +716,25 @@ function menuItem(item) {
       if (count < group.min_choices || count > group.max_choices) throw new Error('Check your selections for ' + group.name + '.');
     }
     const { addOns, variant } = calculate();
-    cart.push({
-      item_id: item.id, name: item.name, quantity: Number(quantity.value),
-      variant_id: variant?.id ?? null, modifier_ids: addOns.map(box => box.option.id),
-      labels: [variant?.name, ...addOns.map(box => box.option.name)].filter(Boolean),
-    });
-    invalidateQuote();
-    document.querySelector('.market-cart-bar')?.remove();
-    screen.append(cartBar());
-    showNotice(item.name + ' added to your cart.');
+    pushMenuItem(item, Number(quantity.value), variant, addOns);
+    dialog.close();
   }, { primary: true, className: 'market-add' });
   updatePrice();
 
-  return container('market-item',
-    container('market-item-top', container('market-item-text', heading(item.name, 3), paragraph(item.description, 'muted'), price),
-      foodVisual(item.category, 'market-item-art')),
-    ...(item.sold_out ? [pill('Sold out')] : [container('form market-customize', ...controls,
+  const dialog = element('dialog', null, { class: 'restaurant-customize-sheet', 'aria-label': item.name }, [
+    container('customize-heading', heading(item.name, 2),
+      button('×', () => dialog.close(), { ariaLabel: 'Close customization', className: 'search-clear' })),
+    paragraph(item.description, 'muted'),
+    price,
+    container('form market-customize', ...controls,
       container('market-item-actions',
         container('market-stepper', button('−', step(-1), { ariaLabel: 'Decrease quantity' }), quantity,
           button('+', step(1), { ariaLabel: 'Increase quantity' })),
-        add))]),
-  );
+        add)),
+  ]);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  screen.append(dialog);
+  dialog.showModal();
 }
 
 async function checkout() {

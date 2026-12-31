@@ -373,3 +373,276 @@ body[data-marketplace="true"] {
   border: 2px solid white;
 }
 .market-order-timeline time { color: var(--market-muted); font-size: .78rem; }
+
+.market-search-launch {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  width: 100%;
+  min-height: 2.85rem;
+  margin-top: .8rem;
+  padding: .6rem .85rem;
+  text-align: left;
+  color: var(--market-muted);
+  background: white;
+  border: 0;
+  border-radius: .92rem;
+}
+.market-search-launch > span,
+.food-search-input > span {
+  color: #08784e;
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.food-search-page { padding-top: .8rem; }
+.food-search-form {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding: .55rem 0;
+  background: #f7faf8;
+}
+.food-search-input {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-width: 0;
+  flex: 1;
+  padding: .12rem .55rem .12rem .75rem;
+  border: 1px solid var(--market-border);
+  border-radius: .85rem;
+  background: white;
+}
+.food-search-input:focus-within { border-color: #369369; box-shadow: inset 0 0 0 1px #369369; }
+.food-search-input input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.6rem;
+  padding: .35rem 0;
+  border: 0;
+  background: transparent;
+}
+.food-search-input input:focus-visible { outline: 0; }
+.food-search-input input::-webkit-search-cancel-button { display: none; }
+.search-back, .search-clear, .food-search-submit {
+  flex: none;
+  border: 0;
+  color: var(--market-dark);
+  background: var(--market-accent);
+}
+.search-back { padding: .45rem .58rem; font-size: 1.13rem; }
+.search-clear { padding: .26rem .55rem; border-radius: 50%; font-size: 1.1rem; line-height: 1.1; }
+.food-search-submit {
+  min-height: 2.65rem;
+  padding: .38rem .65rem;
+  background: var(--market-dark);
+  color: white;
+  font-size: .78rem;
+}
+.food-search-content { display: grid; gap: .6rem; margin-top: 1.1rem; }
+.food-search-content h2 { margin-bottom: 0; }
+.food-search-content > p { margin: 0; }
+.food-suggestion {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  min-height: 3.6rem;
+  text-align: left;
+  border-color: #e0eee5;
+  border-radius: .9rem;
+}
+.suggestion-icon, .suggestion-copy { display: grid; gap: .12rem; }
+.suggestion-icon {
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  color: #08784e;
+  background: var(--market-accent);
+  border-radius: .65rem;
+}
+.suggestion-copy { flex: 1; min-width: 0; }
+.suggestion-copy p { margin: 0; font-size: .78rem; font-weight: 500; }
+.suggestion-name { font-weight: 520; overflow-wrap: anywhere; }
+.suggestion-name strong { font-weight: 800; }
+.food-suggestion > span:last-child { color: #08784e; }
+
+.food-search-controls:empty { display: none; }
+.food-search-tabs, .food-search-filters {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+}
+.food-search-tabs { padding: .22rem; background: var(--market-accent); border-radius: .9rem; }
+.food-search-tabs .food-search-chip { flex: 1; border: 0; background: transparent; }
+.food-search-tabs .food-search-chip[aria-pressed="true"] {
+  background: white;
+  color: var(--market-dark);
+  box-shadow: 0 .1rem .3rem #103c2d1a;
+}
+.food-search-filters {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: .65rem .14rem .25rem;
+}
+.food-search-filters button, .food-search-filters select { flex: none; width: auto; }
+.food-search-chip, .food-search-filters select { min-height: 2.35rem; padding: .36rem .65rem; border-radius: .65rem; font-size: .78rem; }
+.food-search-filters .food-search-chip[aria-pressed="true"] { color: #0b5638; background: #d8f9e4; border-color: #8dcea9; }
+.food-result-restaurants { display: grid; gap: .75rem; }
+.food-result-restaurants .market-restaurant { display: grid; grid-template-columns: minmax(5.15rem, 32%) minmax(0,1fr); }
+.food-result-restaurants .market-restaurant-art { min-height: 7rem; height: 100%; }
+.food-result-restaurants .market-restaurant-info { padding: .65rem; }
+.food-result-restaurants .market-restaurant-info h3 { font-size: 1.03rem; }
+.food-result-restaurants .market-menu-link { width: auto; padding: .35rem .7rem; min-height: 2.1rem; font-size: .78rem; }
+.food-result-restaurants .market-offer-chip { left: .25rem; top: .35rem; font-size: .62rem; max-width: calc(100% - .5rem); }
+.search-preview-dishes { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .47rem; }
+.search-preview-dishes button { max-width: 100%; border-color: #d5e8de; text-align: left; font-size: .68rem; padding: .24rem .4rem; }
+.food-result-dishes { display: grid; gap: .45rem; }
+.food-dish-result {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .6rem;
+  border: 1px solid var(--market-border);
+  background: white;
+  border-radius: .9rem;
+}
+.food-dish-copy { flex: 1; min-width: 0; }
+.food-dish-copy h3 { margin: 0 0 .25rem; font-size: .96rem; }
+.food-dish-copy p { margin: 0; font-size: .78rem; }
+.food-dish-result button { font-size: .7rem; flex: none; }
+
+.restaurant-profile {
+  margin-inline: calc(-1 * clamp(1rem, 4vw, 2.5rem));
+  padding: 1rem clamp(1rem, 4vw, 2.5rem);
+  background: linear-gradient(120deg, var(--market-dark), #16885c);
+  border-radius: 0 0 1.25rem 1.25rem;
+}
+.restaurant-profile-top { position: relative; display: flex; align-items: end; gap: .85rem; min-height: 8.5rem; padding-top: 3rem; color: white; }
+.restaurant-profile-back {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-color: #ffffff55;
+  color: white;
+  background: #ffffff18;
+  font-size: .76rem;
+}
+.restaurant-profile-back::before { content: "‹"; margin-right: .4rem; }
+.restaurant-profile-symbol {
+  flex: none;
+  width: 3.6rem;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: .95rem;
+  font-size: 1.65rem;
+}
+.restaurant-profile-title { min-width: 0; }
+.restaurant-profile-title h1 { margin: .12rem 0 .32rem; font-size: clamp(1.65rem, 6vw, 2.6rem); }
+.restaurant-profile-title p { font-size: .82rem; color: #d5f6e4; overflow-wrap: anywhere; }
+.profile-branch { font-size: .73rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #a9ecc9; }
+.restaurant-service-card {
+  display: grid;
+  gap: .7rem;
+  margin: .9rem 0;
+  padding: .8rem;
+  border: 1px solid var(--market-border);
+  border-radius: 1rem;
+  background: white;
+}
+.restaurant-mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: .38rem; }
+.restaurant-mode-switch .restaurant-mode-chip { background: #f2f8f5; color: #15352b; border: 1px solid transparent; font-size: .9rem; }
+.restaurant-mode-switch .restaurant-mode-chip[aria-pressed="true"] { background: #ddf8e8; color: #0c6242; border-color: #a6dabb; }
+.restaurant-fulfillment-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+.restaurant-fulfillment-summary p { color: var(--market-muted); font-size: .83rem; }
+.restaurant-branch-offer {
+  display: flex;
+  gap: .55rem;
+  align-items: center;
+  padding: .55rem .65rem;
+  border-radius: .7rem;
+  background: var(--market-accent);
+  color: #126244;
+  font-size: .79rem;
+  font-weight: 700;
+}
+.restaurant-branch-offer > span { font-size: 1rem; }
+.restaurant-sticky-menu {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding-block: .35rem;
+  background: #f7faf8;
+}
+.restaurant-search-input { margin-bottom: .25rem; }
+.restaurant-menu-tabs { position: static; }
+.restaurant-menu-tabs button[aria-pressed="true"] {
+  border-color: #79c8a2;
+  background: var(--market-accent);
+  color: #145b40;
+}
+.restaurant-menu-section { scroll-margin-top: 8rem; margin-bottom: 1.1rem; }
+.restaurant-menu-section h2 { margin: .75rem 0 .7rem; }
+.restaurant-featured-rail { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(8rem, 39%); overflow-x: auto; gap: .55rem; padding: .1rem .1rem .45rem; scrollbar-width: thin; }
+.restaurant-menu-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(16rem,100%),1fr)); gap: .55rem; }
+.restaurant-menu-tile, .restaurant-featured-tile {
+  padding: .7rem;
+  border: 1px solid var(--market-border);
+  border-radius: .9rem;
+  background: white;
+}
+.restaurant-menu-tile { display: flex; justify-content: space-between; gap: .75rem; align-items: center; scroll-margin-top: 8rem; }
+.restaurant-featured-tile { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: .55rem; }
+.restaurant-tile-copy { min-width: 0; }
+.restaurant-tile-copy h3 { font-size: .94rem; margin-bottom: .25rem; overflow-wrap: anywhere; }
+.restaurant-tile-copy p { font-size: .79rem; margin-bottom: .25rem; }
+.restaurant-item-price { color: #15674a; font-weight: 740; }
+.restaurant-tile-actions { position: relative; flex: none; }
+.restaurant-item-symbol { display: grid; place-items: center; min-width: 3.6rem; height: 3.6rem; border-radius: .65rem; font-size: 1.5rem; }
+.restaurant-featured-tile .restaurant-item-symbol { height: 4.65rem; width: 100%; }
+.restaurant-quick-add {
+  position: absolute;
+  right: -.25rem;
+  bottom: -.2rem;
+  display: grid;
+  place-items: center;
+  width: 1.95rem;
+  height: 1.95rem;
+  padding: 0;
+  border-color: #a7d7bc;
+  border-radius: 50%;
+  background: white;
+  color: #126244;
+  font-size: 1.23rem;
+  line-height: 1;
+}
+.restaurant-tile-actions > .pill { margin-top: .25rem; }
+
+.restaurant-customize-sheet {
+  max-height: min(85vh, 28rem);
+  width: min(calc(100% - 1.1rem), 30rem);
+  margin: auto auto .5rem;
+  padding: 1rem;
+  border: 1px solid var(--market-border);
+  border-radius: 1.25rem;
+  color: var(--market-ink);
+  background: white;
+}
+.restaurant-customize-sheet::backdrop { background: #102e24a8; }
+.customize-heading { display: flex; justify-content: space-between; align-items: start; gap: .6rem; }
+.customize-heading h2 { margin-bottom: .45rem; }
+.customize-heading .search-clear { color: #145b40; }
+
+@media (max-width: 360px) {
+  .food-search-form { gap: .3rem; }
+  .food-search-submit { padding-inline: .48rem; }
+  .food-search-input { padding-left: .5rem; }
+}
+.restaurant-item-symbol { position: relative; overflow: hidden; }
+.restaurant-item-symbol img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }

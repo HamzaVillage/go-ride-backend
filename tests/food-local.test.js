@@ -42,6 +42,10 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   assert.equal(burgerBranch.id, 1);
   assert.ok(burgerBranch.categories.includes('Burgers'));
   assert.equal(burgerBranch.offer.percent_off, 20);
+  query.set('include_dishes', '1');
+  const matched = await api('customer', '/restaurants?' + query);
+  assert.deepEqual(matched.dishes.map(dish => [dish.branch_id, dish.name, dish.price_minor]), [[1, 'Zinger Burger', 85000]]);
+  query.delete('include_dishes');
   query.delete('q');
   query.set('category', 'Rice Bowls');
   assert.deepEqual((await api('customer', '/restaurants?' + query)).branches.map(branch => branch.id), [910102]);
@@ -90,6 +94,9 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   assert.equal(inTransit.status, 'picked_up');
   await api('bike', '/driver/orders/' + deliveryId + '/deliver', { code: inTransit.handoff_code, cash_received: true });
   assert.equal((await api('customer', '/orders/' + deliveryId)).payment.state, 'collected');
+  const menuHighlights = (await api('customer', '/branches/1/menu?fulfillment_type=pickup')).highlights;
+  assert.ok(menuHighlights.popular.includes(1));
+  assert.ok(menuHighlights.recent.includes(1));
 
   const pickupQuote = await api('customer', '/quotes', basket('pickup'));
   assert.equal(pickupQuote.total_minor, 85000);

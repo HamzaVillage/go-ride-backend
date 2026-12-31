@@ -52,15 +52,21 @@ function eligibleZone(branch, availableZones, route) {
     route.seconds <= zone.max_travel_seconds);
 }
 
+function searchPattern(value) {
+  return '%' + value.replace(/[=%_]/g, '=$&') + '%';
+}
+
 function catalogue(db, routeFor) {
   async function restaurants(query) {
     const type = method(query.fulfillment_type);
     const point = type === 'delivery' ? coordinates(query) : null;
     const after = query.after === undefined ? 0 : id(query.after);
     const search = typeof query.q === 'string' ? query.q.trim().slice(0, 100) : '';
-    const match = '%' + search.replace(/[=%_]/g, '=$&') + '%';
+    const match = searchPattern(search);
     const category = typeof query.category === 'string' ? query.category.trim().slice(0, 120) : '';
     const offersOnly = query.offers === '1';
+    const selectedBranch = query.branch_id === undefined ? null : id(query.branch_id);
+    const freeDelivery = type === 'delivery' && query.free_delivery === '1';
     const branches = await rows(db, `SELECT ${branchColumns}, b.max_delivery_metres,
       (SELECT JSON_ARRAYAGG(DISTINCT c.name) FROM food_branch_menu_items bmi
         JOIN food_menu_items i ON i.id=bmi.item_id
@@ -73,7 +79,7 @@ function catalogue(db, routeFor) {
         ORDER BY p.percent_off DESC,p.cap_minor DESC,p.id LIMIT 1) AS offer
       FROM food_branches b JOIN food_restaurants r ON r.id=b.restaurant_id
       LEFT JOIN food_branch_operations bo ON bo.branch_id=b.id
-      WHERE r.active AND b.${enabledColumn(type)} AND NOT COALESCE(bo.${pauseColumn(type)},0) AND NOT COALESCE(bo.missed_order_pause,0) AND b.id > ?
+      WHERE r.active AND b.${enabledColumn(type)} AND NOT COALESCE(bo.${pauseColumn(type)},0) AND NOT COALESCE(bo.missed_order_pause,0) AND b.id > ? AND (? IS NULL OR b.id=?)
       AND (r.name LIKE ? ESCAPE '=' OR b.name LIKE ? ESCAPE '=' OR EXISTS (
         SELECT 1 FROM food_branch_menu_items bmi JOIN food_menu_items i ON i.id=bmi.item_id
         JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
@@ -84,7 +90,7 @@ function catalogue(db, routeFor) {
         JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
         WHERE bmi.branch_id=b.id AND i.active AND NOT bmi.sold_out AND c.name=?
       )) ${offersOnly ? 'HAVING offer IS NOT NULL' : ''} ORDER BY b.id LIMIT 21`,
-      [type, after, match, match, match, match, category, category]);
+      [type, after, selectedBranch, selectedBranch, match, match, match, match, category, category]);
     const candidates = await Promise.all(branches.slice(0, 20).map(async record => {
       const branch = {
         ...record,
@@ -98,9 +104,29 @@ function catalogue(db, routeFor) {
       const route = await routeFor(branch, point);
       const zone = route && eligibleZone(branch, availableZones, route);
       if (!zone) return null;
-      return { ...branch, route_metres: route.metres, route_seconds: route.seconds, delivery_fee_minor: deliveryFee(zone, route) };
+      const fee = deliveryFee(zone, route);
+      if (freeDelivery && fee !== 0) return null;
+      return { ...branch, route_metres: route.metres, route_seconds: route.seconds, delivery_fee_minor: fee };
     }));
-    return { branches: candidates.filter(Boolean), next_cursor: branches.length > 20 ? branches[19].id : null };
+    const available = candidates.filter(Boolean);
+    const result = { branches: available, next_cursor: branches.length > 20 ? branches[19].id : null };
+    if (query.include_dishes !== '1') return result;
+    const dishes = available.length ? await matchedDishes(available, match, category) : [];
+    return { ...result, dishes };
+  }
+
+  async function matchedDishes(branches, match, category) {
+    const branchIds = branches.map(branch => branch.id);
+    const placeholders = branchIds.map(() => '?').join(',');
+    return rows(db, `SELECT bmi.branch_id,i.id,i.name,i.description,c.name AS category,
+      COALESCE(bmi.price_minor,i.price_minor) AS price_minor
+      FROM food_branch_menu_items bmi JOIN food_branches b ON b.id=bmi.branch_id
+      JOIN food_menu_items i ON i.id=bmi.item_id
+      JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
+      WHERE bmi.branch_id IN (${placeholders}) AND NOT bmi.sold_out AND i.active AND (?='' OR c.name=?)
+      AND (i.name LIKE ? ESCAPE '=' OR c.name LIKE ? ESCAPE '=')
+      ORDER BY i.name,bmi.branch_id,i.id LIMIT 100`,
+    [...branchIds, category, category, match, match]);
   }
 
   async function branch(connection, branchId, type) {
@@ -136,7 +162,23 @@ function catalogue(db, routeFor) {
       })),
     }));
   }
-  return { restaurants, branch, menu };
+  async function menuHighlights(branchId, userId) {
+    const [popular, recent] = await Promise.all([
+      rows(db, `SELECT i.item_id FROM food_orders o JOIN food_order_items i ON i.order_id=o.id
+        JOIN food_branch_menu_items bmi ON bmi.branch_id=o.branch_id AND bmi.item_id=i.item_id AND NOT bmi.sold_out
+        JOIN food_menu_items mi ON mi.id=i.item_id AND mi.active
+        WHERE o.branch_id=? AND o.status IN ('delivered','collected')
+        GROUP BY i.item_id ORDER BY SUM(i.quantity) DESC,i.item_id LIMIT 8`, [branchId]),
+      rows(db, `SELECT i.item_id FROM food_orders o JOIN food_order_items i ON i.order_id=o.id
+        JOIN food_branch_menu_items bmi ON bmi.branch_id=o.branch_id AND bmi.item_id=i.item_id AND NOT bmi.sold_out
+        JOIN food_menu_items mi ON mi.id=i.item_id AND mi.active
+        WHERE o.branch_id=? AND o.customer_id=? AND o.status IN ('delivered','collected')
+        GROUP BY i.item_id ORDER BY MAX(o.id) DESC,i.item_id LIMIT 8`, [branchId, userId]),
+    ]);
+    return { popular: popular.map(row => row.item_id), recent: recent.map(row => row.item_id) };
+  }
+
+  return { restaurants, branch, menu, menuHighlights };
 }
 
 const deliveryFee = (zone, route) => zone.base_fee_minor + Math.ceil(route.metres * zone.fee_per_km_minor / 1000);

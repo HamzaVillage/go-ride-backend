@@ -35,10 +35,14 @@ function createFoodRouter(pool, { routeFor }) {
     }
   });
   router.get('/restaurants', respond(req => orderService.catalog.restaurants(req.query)));
-  router.get('/branches/:id/menu', respond(async req => {
+  router.get('/branches/:id/menu', respond(async (req, userId) => {
     const branchId = id(req.params.id);
     const branch = await orderService.catalog.branch(pool, branchId, method(req.query.fulfillment_type));
-    return { branch, items: await orderService.catalog.menu(pool, branchId, branch.restaurant_id) };
+    const [items, highlights] = await Promise.all([
+      orderService.catalog.menu(pool, branchId, branch.restaurant_id),
+      orderService.catalog.menuHighlights(branchId, userId),
+    ]);
+    return { branch, items, highlights };
   }));
   router.post('/quotes', respond((req, userId) => orderService.quote(userId, req.body ?? {})));
   router.post('/orders', respond((req, userId) => orderService.place(userId, req.body ?? {})));
