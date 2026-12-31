@@ -690,20 +690,37 @@ async function selectRole(next) {
 }
 function embeddingToken() {
   return new Promise((resolve, reject) => {
+    const mobileEvent = 'goride-food-auth-available';
+    function cleanup() {
+      clearTimeout(timer);
+      window.removeEventListener(mobileEvent, receiveMobile);
+      window.removeEventListener('message', receiveStaff);
+    }
+    function accept(token) {
+      if (typeof token !== 'string' || !token) return;
+      cleanup();
+      resolve(token);
+    }
+    function receiveMobile() {
+      const token = window.__goRideLocalFoodToken;
+      delete window.__goRideLocalFoodToken;
+      accept(token);
+    }
+    function receiveStaff(event) {
+      if (event.source !== window.parent || event.origin !== window.location.origin) return;
+      if (event.data?.type === 'goride-food-auth') accept(event.data.token);
+    }
     const timer = setTimeout(() => {
-      window.removeEventListener('message', receive);
+      cleanup();
       reject(new Error('No debug session received. Sign in and reopen Food.'));
     }, 10000);
-    function receive(event) {
-      if (authMode === 'staff' && (event.source !== window.parent || event.origin !== window.location.origin)) return;
-      if (event.data?.type !== 'goride-food-auth' || typeof event.data.token !== 'string') return;
-      clearTimeout(timer);
-      window.removeEventListener('message', receive);
-      resolve(event.data.token);
+    if (authMode === 'mobile') {
+      window.addEventListener(mobileEvent, receiveMobile);
+      receiveMobile();
+    } else {
+      window.addEventListener('message', receiveStaff);
+      window.parent.postMessage({ type: 'goride-food-auth-ready' }, window.location.origin);
     }
-    window.addEventListener('message', receive);
-    if (authMode === 'mobile') window.ReactNativeWebView?.postMessage('goride-food-auth-ready');
-    if (authMode === 'staff') window.parent.postMessage({ type: 'goride-food-auth-ready' }, window.location.origin);
   });
 }
 
@@ -711,6 +728,7 @@ try {
   const embedded = (authMode === 'staff' && surface === 'ops') ||
     (authMode === 'mobile' && ['bike', 'customer'].includes(surface));
   if (embedded) {
+    document.querySelector('nav').hidden = true;
     const [token, locationData] = await Promise.all([
       embeddingToken(),
       fetch(new URL('local/fixture-locations', apiRoot)).then(response => response.json()),
