@@ -26,6 +26,10 @@ let role = 'customer';
 let mode = 'delivery';
 let addressKey = 'nearby';
 let search = '';
+let selectedCategory = '';
+let offersOnly = false;
+let discoveryRequest = 0;
+let knownCategories = new Set();
 let menu;
 let cart = [];
 let orderId;
@@ -72,7 +76,11 @@ function showNotice(message) {
 }
 
 function button(label, action, options = {}) {
-  const node = element('button', label, { type: 'button', class: options.primary ? 'primary' : undefined });
+  const node = element('button', label, {
+    type: 'button',
+    class: [options.primary ? 'primary' : '', options.className || ''].filter(Boolean).join(' ') || undefined,
+    'aria-label': options.ariaLabel,
+  });
   node.onclick = async () => {
     node.disabled = true;
     showNotice('');
@@ -131,79 +139,184 @@ async function changeFulfillment(next) {
   if (next === mode) return;
   if (cart.length && !window.confirm('Switch fulfillment method and start a new cart?')) return;
   mode = next;
+  knownCategories = new Set();
+  selectedCategory = '';
   menu = undefined;
   cart = [];
   invalidateQuote();
   await discovery();
 }
 
+function categoryAppearance(category = '') {
+  if (/burger|sandwich/i.test(category)) return { icon: '🍔', tone: 'amber' };
+  if (/rice|biryani|bowl/i.test(category)) return { icon: '🍛', tone: 'leaf' };
+  if (/side|fries/i.test(category)) return { icon: '🍟', tone: 'gold' };
+  if (/drink|juice/i.test(category)) return { icon: '🍋', tone: 'aqua' };
+  if (/pizza/i.test(category)) return { icon: '🍕', tone: 'amber' };
+  if (/dessert|sweet/i.test(category)) return { icon: '🍰', tone: 'gold' };
+  return { icon: '🍴', tone: 'leaf' };
+}
+
+function symbol(value) {
+  return element('span', value, { 'aria-hidden': 'true' });
+}
+
+function foodVisual(category, className) {
+  const { icon, tone } = categoryAppearance(category);
+  return container(className + ' tone-' + tone, symbol(icon));
+}
+
+function cartBar() {
+  if (!cart.length) return document.createDocumentFragment();
+  const units = cart.reduce((sum, item) => sum + item.quantity, 0);
+  return container('market-cart-bar', button('View cart (' + units + ')', checkout,
+    { primary: true, className: 'market-bag-button' }));
+}
+
 async function discovery() {
   clearPoll();
   const version = roleVersion;
+  const request = ++discoveryRequest;
   const query = new URLSearchParams({ q: search, fulfillment_type: mode });
+  if (selectedCategory) query.set('category', selectedCategory);
+  if (offersOnly) query.set('offers', '1');
   if (mode === 'delivery') {
     const { lat, lng } = fixture.locations[addressKey];
     query.set('lat', lat);
     query.set('lng', lng);
   }
   const { branches, next_cursor: nextCursor } = await api('/food/restaurants?' + query);
-  if (version !== roleVersion) return;
-  const delivery = button('Delivery', () => changeFulfillment('delivery'));
-  delivery.setAttribute('aria-pressed', String(mode === 'delivery'));
-  const pickup = button('Self Pickup', () => changeFulfillment('pickup'));
-  pickup.setAttribute('aria-pressed', String(mode === 'pickup'));
-  const queryInput = element('input', null, { type: 'search', value: search, placeholder: 'Zinger Burger or Burger House', maxlength: '100' });
-  const form = element('form', null, { class: 'inline' }, [
-    inputLabel('Search restaurants or dishes', queryInput), element('button', 'Search', { type: 'submit', class: 'primary' }),
-  ]);
-  form.onsubmit = event => {
-    event.preventDefault();
-    search = queryInput.value;
-    discovery().catch(error => showNotice(error.message));
-  };
+  const current = () => version === roleVersion && request === discoveryRequest;
+  if (!current()) return;
+  for (const branch of branches) for (const name of branch.categories ?? []) knownCategories.add(name);
+
   const address = select([
-    ['nearby', 'Gulberg · 3.6 km by road'],
-    ['tooFar', 'North Gulberg · 4.3 km by road'],
+    ['nearby', 'Gulberg, Lahore'],
+    ['tooFar', 'North Gulberg, Lahore'],
   ], addressKey);
+  address.setAttribute('aria-label', 'Delivery address');
   address.onchange = () => {
     addressKey = address.value;
+    knownCategories = new Set();
+    selectedCategory = '';
     invalidateQuote();
     discovery().catch(error => showNotice(error.message));
   };
-  const results = container('grid');
+  const location = mode === 'delivery'
+    ? container('market-location', symbol('⌖'), inputLabel('Deliver to', address))
+    : container('market-location', symbol('⌖'), container('market-location-copy',
+      paragraph('Pick up in'), element('strong', 'Lahore')));
+  const historyButton = button('Order history', history, { className: 'market-history' });
+  historyButton.prepend(symbol('◷'));
+
+  const delivery = button('Delivery', () => changeFulfillment('delivery'), { className: 'market-mode' });
+  delivery.setAttribute('aria-pressed', String(mode === 'delivery'));
+  const pickup = button('Self Pickup', () => changeFulfillment('pickup'), { className: 'market-mode' });
+  pickup.setAttribute('aria-pressed', String(mode === 'pickup'));
+
+  const queryInput = element('input', null, {
+    type: 'search', value: search, placeholder: 'Search restaurants or dishes', maxlength: '100',
+    'aria-label': 'Search restaurants or dishes', enterkeyhint: 'search',
+  });
+  const form = element('form', null, { class: 'market-search' }, [
+    symbol('⌕'), queryInput, element('button', 'Search', { type: 'submit' }),
+  ]);
+  form.onsubmit = event => {
+    event.preventDefault();
+    search = queryInput.value.trim();
+    discovery().catch(error => showNotice(error.message));
+  };
+
+  function filterCategory(name) {
+    selectedCategory = name;
+    return discovery();
+  }
+  const categories = container('market-categories');
+  function drawCategories() {
+    categories.replaceChildren(...['', ...knownCategories].map(name => {
+      const label = name || 'All food';
+      const tile = button(label, () => filterCategory(name), { className: 'market-category' });
+      tile.setAttribute('aria-pressed', String(selectedCategory === name));
+      tile.prepend(foodVisual(name, 'market-category-icon'));
+      return tile;
+    }));
+  }
+  drawCategories();
+
+  const deal = branches.reduce((best, branch) => !branch.offer || (best && best.percent_off >= branch.offer.percent_off) ? best : branch.offer, null);
+  const filterOffers = button(offersOnly ? 'Show all restaurants' : 'Explore offers', () => {
+    offersOnly = !offersOnly;
+    return discovery();
+  }, { className: 'market-hero-action' });
+  filterOffers.setAttribute('aria-pressed', String(offersOnly));
+  const hero = deal || offersOnly ? container('market-hero',
+    container('market-hero-copy',
+      element('span', 'GO RIDE DEALS', { class: 'market-deal-label' }),
+      heading(deal ? 'Up to ' + deal.percent_off + '% off' : 'Restaurant offers'),
+      ...(deal ? [paragraph('Save up to ' + formatMoney(deal.cap_minor) + ' on eligible orders.')] : []),
+      filterOffers),
+    container('market-hero-mark', symbol('%')),
+  ) : document.createDocumentFragment();
+
+  const results = container('grid market-restaurant-grid');
   function appendBranches(items) {
-    results.append(...items.map(branch => card(
-      heading(branch.restaurant_name, 3),
-      paragraph(branch.name + ' · ' + branch.address, 'muted'),
-      paragraph(mode === 'delivery' ? formatMoney(branch.delivery_fee_minor) + ' delivery' : 'Approx. ' + branch.prep_minutes + ' min to prepare'),
-      button('View menu', () => openMenu(branch.id), { primary: true }),
-    )));
+    results.append(...items.map(branch => {
+      const names = branch.categories ?? [];
+      const time = branch.prep_minutes + (mode === 'delivery' ? Math.ceil(branch.route_seconds / 60) : 0);
+      const visual = foodVisual(names[0], 'market-restaurant-art');
+      if (branch.offer) visual.append(element('span', 'Up to ' + branch.offer.percent_off + '% off', { class: 'market-offer-chip' }));
+      return container('market-restaurant',
+        visual,
+        container('market-restaurant-info',
+          heading(branch.restaurant_name, 3),
+          paragraph([branch.name, ...names.slice(0, 2)].join(' · '), 'muted'),
+          container('market-stat-row',
+            pill(time + ' min est.'),
+            pill(mode === 'delivery' ? formatMoney(branch.delivery_fee_minor) + ' delivery' : 'Pay at pickup')),
+          button('View menu', () => openMenu(branch.id), { className: 'market-menu-link' }),
+        ),
+      );
+    }));
   }
   appendBranches(branches);
-  if (!branches.length && !nextCursor) results.append(paragraph('No matching branches for this search and fulfillment method.'));
-  const more = container('row');
+  if (!branches.length && !nextCursor) {
+    results.append(container('market-empty', foodVisual('', 'market-category-icon'),
+      heading('No restaurants found', 3),
+      paragraph('Try another search, delivery address or fulfillment method.'),
+      ...(search || selectedCategory || offersOnly ? [button('Clear filters', () => {
+        search = '';
+        selectedCategory = '';
+        offersOnly = false;
+        return discovery();
+      })] : [])));
+  }
+  const more = container('row market-more');
   function loadMore(cursor) {
     if (!cursor) return more.replaceChildren();
     more.replaceChildren(button('Show more restaurants', async () => {
       query.set('after', cursor);
       const next = await api('/food/restaurants?' + query);
-      if (version !== roleVersion) return;
+      if (!current()) return;
+      for (const branch of next.branches) for (const name of branch.categories ?? []) knownCategories.add(name);
+      drawCategories();
       appendBranches(next.branches);
       loadMore(next.next_cursor);
     }));
   }
   loadMore(nextCursor);
-  const controls = [container('row', delivery, pickup)];
-  if (mode === 'delivery') controls.push(inputLabel('Test delivery address', address));
-  controls.push(form);
   render(
-    heading('Find food', 1), container('toolbar stack', ...controls),
-    container('toolbar row', button('Order history', history), ...(cart.length ? [button('View cart (' + cart.length + ')', checkout)] : [])),
-    results, more,
+    container('market-top', container('market-topline', location, historyButton),
+      heading('Find food', 1),
+      container('market-modes', delivery, pickup), form),
+    hero,
+    container('market-section', heading('Browse categories'), categories),
+    container('market-section', heading(search ? 'Search results' : offersOnly ? 'Restaurant offers' : 'Restaurants near you'), results, more),
+    cartBar(),
   );
 }
 
 async function openMenu(branchId) {
+  discoveryRequest += 1;
   const version = roleVersion;
   const result = await api('/food/branches/' + branchId + '/menu?fulfillment_type=' + mode);
   if (version !== roleVersion) return;
@@ -214,56 +327,95 @@ async function openMenu(branchId) {
   }
   menu = result;
   drawMenu();
+  window.scrollTo(0, 0);
 }
 
 function drawMenu() {
-  const body = container('stack');
-  let category;
+  const groups = new Map();
   for (const item of menu.items) {
-    if (category !== item.category) {
-      body.append(heading(item.category));
-      category = item.category;
-    }
-    const controls = [];
-    const size = select(item.variants.map(variant => [variant.id, variant.name + ' · +' + formatMoney(variant.price_delta_minor)]), item.variants[0]?.id);
-    if (item.variants.length) controls.push(inputLabel('Size', size));
-    const boxes = [];
-    for (const group of item.groups) {
-      const field = element('fieldset', null, {}, [
-        element('legend', group.name + ' (' + group.min_choices + '–' + group.max_choices + ')'),
-      ]);
-      for (const option of group.options) {
-        const checkbox = element('input', null, { type: 'checkbox' });
-        boxes.push({ checkbox, option });
-        field.append(element('label', null, { class: 'check' }, [
-          checkbox, element('span', option.name + ' · +' + formatMoney(option.price_delta_minor)),
-        ]));
-      }
-      controls.push(field);
-    }
-    const quantity = element('input', null, { type: 'number', min: 1, max: 20, value: 1 });
-    const add = button('Add to cart', () => {
-      if (!quantity.checkValidity() || !quantity.value) throw new Error('Choose a quantity from 1 to 20.');
-      const addOns = boxes.filter(box => box.checkbox.checked);
-      const variant = item.variants.find(entry => entry.id === Number(size.value));
-      cart.push({
-        item_id: item.id, name: item.name, quantity: Number(quantity.value),
-        variant_id: variant?.id ?? null, modifier_ids: addOns.map(box => box.option.id),
-        labels: [variant?.name, ...addOns.map(box => box.option.name)].filter(Boolean),
-      });
-      invalidateQuote();
-      showNotice(item.name + ' added to your cart.');
-      drawMenu();
-    }, { primary: true });
-    body.append(card(
-      heading(item.name, 3), paragraph(item.description, 'muted'), paragraph(formatMoney(item.price_minor)),
-      ...(item.sold_out ? [pill('Sold out')] : [container('form', ...controls, inputLabel('Quantity', quantity), add)]),
-    ));
+    if (!groups.has(item.category)) groups.set(item.category, []);
+    groups.get(item.category).push(item);
+  }
+  const body = container('stack market-menu-list');
+  const jump = container('market-menu-categories');
+  for (const [category, items] of groups) {
+    const section = element('section', null, { class: 'market-menu-section' }, [heading(category)]);
+    jump.append(button(category, () => section.scrollIntoView({ block: 'start', behavior: 'smooth' })));
+    body.append(section);
+    for (const item of items) section.append(menuItem(item));
   }
   render(
-    button('Back to search', discovery), heading(menu.branch.restaurant_name, 1),
-    paragraph(menu.branch.address + ' · ' + modeName(mode), 'muted'),
-    container('toolbar row', button('View cart (' + cart.length + ')', checkout, { primary: true })), body,
+    container('market-menu-top', button('Back to search', discovery, { className: 'market-back' }),
+      container('market-menu-title', foodVisual(groups.keys().next().value, 'market-menu-emblem'),
+        container('market-menu-name', heading(menu.branch.restaurant_name, 1),
+          paragraph(menu.branch.address, 'muted'), pill(modeName(mode) + ' · ' + menu.branch.prep_minutes + ' min prep')))),
+    ...(groups.size ? [jump, body] : [container('market-empty', heading('Menu unavailable', 2))]),
+    cartBar(),
+  );
+}
+
+function menuItem(item) {
+  const controls = [];
+  const size = select(item.variants.map(variant => [variant.id, variant.name + ' · +' + formatMoney(variant.price_delta_minor)]), item.variants[0]?.id);
+  if (item.variants.length) controls.push(inputLabel('Size', size));
+  const groups = item.groups.map(group => {
+    const field = element('fieldset', null, {}, [
+      element('legend', group.name + (group.min_choices ? ' · Choose at least ' + group.min_choices : ' · Optional')),
+    ]);
+    const boxes = group.options.map(option => {
+      const checkbox = element('input', null, { type: 'checkbox' });
+      field.append(element('label', null, { class: 'check market-checkbox' }, [
+        checkbox, element('span', option.name + ' · +' + formatMoney(option.price_delta_minor)),
+      ]));
+      return { checkbox, option };
+    });
+    controls.push(field);
+    return { group, boxes };
+  });
+  const quantity = element('input', null, { type: 'number', min: 1, max: 20, value: 1, 'aria-label': 'Quantity' });
+  const calculate = () => {
+    const addOns = groups.flatMap(({ boxes }) => boxes.filter(box => box.checkbox.checked));
+    const variant = item.variants.find(entry => entry.id === Number(size.value));
+    const unit = item.price_minor + (variant?.price_delta_minor || 0) +
+      addOns.reduce((sum, box) => sum + box.option.price_delta_minor, 0);
+    return { addOns, variant, unit };
+  };
+  const price = paragraph(formatMoney(item.price_minor), 'market-item-price');
+  const updatePrice = () => { price.textContent = formatMoney(calculate().unit * (Number(quantity.value) || 1)); };
+  size.onchange = updatePrice;
+  quantity.oninput = updatePrice;
+  for (const { boxes } of groups) for (const box of boxes) box.checkbox.onchange = updatePrice;
+  const step = increment => () => {
+    quantity.value = Math.min(20, Math.max(1, (Number(quantity.value) || 1) + increment));
+    updatePrice();
+  };
+  const add = button('Add to cart', () => {
+    if (!quantity.checkValidity() || !quantity.value) throw new Error('Choose a quantity from 1 to 20.');
+    for (const { group, boxes } of groups) {
+      const count = boxes.filter(box => box.checkbox.checked).length;
+      if (count < group.min_choices || count > group.max_choices) throw new Error('Check your selections for ' + group.name + '.');
+    }
+    const { addOns, variant } = calculate();
+    cart.push({
+      item_id: item.id, name: item.name, quantity: Number(quantity.value),
+      variant_id: variant?.id ?? null, modifier_ids: addOns.map(box => box.option.id),
+      labels: [variant?.name, ...addOns.map(box => box.option.name)].filter(Boolean),
+    });
+    invalidateQuote();
+    document.querySelector('.market-cart-bar')?.remove();
+    screen.append(cartBar());
+    showNotice(item.name + ' added to your cart.');
+  }, { primary: true, className: 'market-add' });
+  updatePrice();
+
+  return container('market-item',
+    container('market-item-top', container('market-item-text', heading(item.name, 3), paragraph(item.description, 'muted'), price),
+      foodVisual(item.category, 'market-item-art')),
+    ...(item.sold_out ? [pill('Sold out')] : [container('form market-customize', ...controls,
+      container('market-item-actions',
+        container('market-stepper', button('−', step(-1), { ariaLabel: 'Decrease quantity' }), quantity,
+          button('+', step(1), { ariaLabel: 'Increase quantity' })),
+        add))]),
   );
 }
 
@@ -280,21 +432,26 @@ async function checkout() {
   } });
   if (version !== roleVersion) return;
   quote = priced;
-  requestKey = crypto.randomUUID();
-  const items = quote.items.map((line, index) => container('inline',
-    paragraph(line.quantity + ' × ' + line.name + (cart[index].labels.length ? ' · ' + cart[index].labels.join(', ') : '')),
+  requestKey = priced.quote_id;
+  const items = quote.items.map((line, index) => container('market-summary-row',
+    container('market-checkout-line', element('strong', line.quantity + ' × ' + line.name),
+      ...(cart[index].labels.length ? [paragraph(cart[index].labels.join(' · '), 'muted')] : []),
+      paragraph(formatMoney(line.quantity * line.unit_price_minor))),
     button('Remove', () => {
       cart.splice(index, 1);
       invalidateQuote();
       if (!cart.length) return drawMenu();
       return checkout();
-    }),
+    }, { ariaLabel: 'Remove ' + line.name }),
   ));
+  const moneyLine = (label, value, extraClass = '') =>
+    container('market-summary-row ' + extraClass, paragraph(label), paragraph(value));
   const total = card(
-    heading('Order total'), paragraph('Items ' + formatMoney(quote.subtotal_minor)),
-    ...(quote.offer ? [paragraph(quote.offer.name + ' −' + formatMoney(quote.discount_minor))] : []),
-    paragraph('Delivery fee ' + formatMoney(quote.delivery_fee_minor)), paragraph(formatMoney(quote.total_minor), 'total'),
-    paragraph(mode === 'delivery' ? 'Cash on Delivery · ' + fixture.locations[addressKey].address : 'Pay at Pickup · ' + menu.branch.address),
+    heading('Order total'),
+    moneyLine('Items', formatMoney(quote.subtotal_minor)),
+    ...(quote.offer ? [moneyLine(quote.offer.name, '−' + formatMoney(quote.discount_minor))] : []),
+    moneyLine('Delivery fee', formatMoney(quote.delivery_fee_minor)),
+    moneyLine('Total payable', formatMoney(quote.total_minor), 'market-summary-total total'),
     button('Place order', async () => {
       const order = await api('/food/orders', { body: { quote_id: quote.quote_id, idempotency_key: requestKey } });
       orderId = order.id;
@@ -303,19 +460,29 @@ async function checkout() {
       await orderView();
     }, { primary: true }),
   );
-  render(button('Back to menu', drawMenu), heading('Checkout', 1), card(...items), total);
+  render(container('market-checkout',
+    button('Back to menu', drawMenu, { className: 'market-back' }), heading('Checkout', 1),
+    card(heading(mode === 'delivery' ? 'Cash on Delivery' : 'Pay at Pickup', 3),
+      paragraph(mode === 'delivery' ? fixture.locations[addressKey].address : menu.branch.address)),
+    card(heading(menu.branch.restaurant_name, 3), ...items), total));
+  window.scrollTo(0, 0);
 }
 
 async function history() {
   clearPoll();
+  discoveryRequest += 1;
   const version = roleVersion;
   const orders = await api('/food/orders');
   if (version !== roleVersion) return;
   const body = container('grid', ...orders.map(order => card(
-    heading('Order #' + order.id, 3), paragraph(order.branch_name), paragraph(stateNames[order.status], 'muted'),
+    heading('Order #' + order.id, 3), paragraph(order.branch_name),
+    container('market-stat-row', pill(stateNames[order.status]), pill(modeName(order.fulfillment_type))),
+    paragraph(formatMoney(order.total_minor), 'market-order-value'),
     button('View order', () => { orderId = order.id; return orderView(); }),
   )));
-  render(button('Back to search', discovery), heading('Order history', 1), ...(orders.length ? [body] : [paragraph('You have no food orders yet.')]));
+  render(container('market-checkout', button('Back to search', discovery, { className: 'market-back' }),
+    heading('Order history', 1), ...(orders.length ? [body] : [container('market-empty', paragraph('You have no food orders yet.'))])));
+  window.scrollTo(0, 0);
 }
 
 function issueForm(reasons, submit) {
@@ -338,6 +505,7 @@ function caseStatuses(cases) {
 
 async function orderView() {
   clearPoll();
+  window.scrollTo(0, 0);
   let previous;
   let finished = false;
   const load = async version => {
@@ -348,7 +516,7 @@ async function orderView() {
     previous = signature;
     finished = terminal.has(order.status);
     if (finished) clearPoll();
-    const details = [heading(stateNames[order.status]), paragraph(order.branch.address), paragraph(formatMoney(order.total_minor))];
+    const details = [pill(modeName(order.fulfillment_type)), heading(stateNames[order.status]), paragraph(order.branch.address), paragraph(formatMoney(order.total_minor), 'market-order-value')];
     if (order.status === 'preparing' && order.ready_at) {
       details.push(paragraph('Estimated ready at ' + new Date(order.ready_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
     }
@@ -375,8 +543,15 @@ async function orderView() {
       await api('/food/orders/' + order.id + '/issues', { body });
       await orderView();
     }));
-    const events = element('ol', null, {}, order.events.map(event => element('li', stateNames[event.event_type] || event.event_type.replaceAll('_', ' '))));
-    render(button('Back to search', discovery), heading('Order #' + order.id, 1), card(...details), card(heading('Order updates'), events));
+    const labels = { placed: 'Order placed', driver_assigned: 'Bike rider assigned' };
+    const events = element('ol', null, { class: 'market-order-timeline' },
+      order.events.map(event => element('li', null, {}, [
+        element('strong', labels[event.event_type] || stateNames[event.event_type] || event.event_type.replaceAll('_', ' ')),
+        element('time', new Date(event.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), { datetime: event.created_at }),
+      ])));
+    render(container('market-checkout',
+      button('Back to search', discovery, { className: 'market-back' }), heading('Order #' + order.id, 1),
+      container('card market-order-status', ...details), card(heading('Order updates'), events)));
   };
   await load(roleVersion);
   if (!finished) poll(load);
@@ -682,6 +857,7 @@ async function ops() {
 const views = { customer: discovery, merchant, bike: driver, ops };
 async function selectRole(next) {
   role = next;
+  document.body.dataset.marketplace = String(role === 'customer');
   roleVersion += 1;
   clearPoll();
   showNotice('');
@@ -729,6 +905,7 @@ try {
     (authMode === 'mobile' && ['bike', 'customer'].includes(surface));
   if (embedded) {
     document.querySelector('nav').hidden = true;
+    document.body.dataset.embedded = 'true';
     const [token, locationData] = await Promise.all([
       embeddingToken(),
       fetch(new URL('local/fixture-locations', apiRoot)).then(response => response.json()),

@@ -38,6 +38,15 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
 
   await api('merchant', '/merchant/branches/1/pause', { resume_missed_orders: true });
   const query = new URLSearchParams({ fulfillment_type: 'delivery', q: 'Zinger', lat: locations.nearby.lat, lng: locations.nearby.lng });
+  const [burgerBranch] = (await api('customer', '/restaurants?' + query)).branches;
+  assert.equal(burgerBranch.id, 1);
+  assert.ok(burgerBranch.categories.includes('Burgers'));
+  assert.equal(burgerBranch.offer.percent_off, 20);
+  query.delete('q');
+  query.set('category', 'Rice Bowls');
+  assert.deepEqual((await api('customer', '/restaurants?' + query)).branches.map(branch => branch.id), [910102]);
+  query.delete('category');
+  query.set('offers', '1');
   assert.deepEqual((await api('customer', '/restaurants?' + query)).branches.map(branch => branch.id), [1]);
   query.set('lat', locations.tooFar.lat);
   assert.deepEqual((await api('customer', '/restaurants?' + query)).branches, []);

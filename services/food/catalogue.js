@@ -59,16 +59,38 @@ function catalogue(db, routeFor) {
     const after = query.after === undefined ? 0 : id(query.after);
     const search = typeof query.q === 'string' ? query.q.trim().slice(0, 100) : '';
     const match = '%' + search.replace(/[=%_]/g, '=$&') + '%';
-    const branches = await rows(db, `SELECT ${branchColumns}, b.max_delivery_metres
+    const category = typeof query.category === 'string' ? query.category.trim().slice(0, 120) : '';
+    const offersOnly = query.offers === '1';
+    const branches = await rows(db, `SELECT ${branchColumns}, b.max_delivery_metres,
+      (SELECT JSON_ARRAYAGG(DISTINCT c.name) FROM food_branch_menu_items bmi
+        JOIN food_menu_items i ON i.id=bmi.item_id
+        JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
+        WHERE bmi.branch_id=b.id AND i.active AND NOT bmi.sold_out) AS categories,
+      (SELECT JSON_OBJECT('percent_off',p.percent_off,'cap_minor',p.cap_minor) FROM food_promotions p
+        WHERE p.branch_id=b.id AND p.active AND p.starts_at<=UTC_TIMESTAMP() AND p.ends_at>UTC_TIMESTAMP()
+        AND p.cap_minor>0 AND p.budget_minor>p.reserved_minor
+        AND (p.fulfillment_type IS NULL OR p.fulfillment_type=?)
+        ORDER BY p.percent_off DESC,p.cap_minor DESC,p.id LIMIT 1) AS offer
       FROM food_branches b JOIN food_restaurants r ON r.id=b.restaurant_id
       LEFT JOIN food_branch_operations bo ON bo.branch_id=b.id
       WHERE r.active AND b.${enabledColumn(type)} AND NOT COALESCE(bo.${pauseColumn(type)},0) AND NOT COALESCE(bo.missed_order_pause,0) AND b.id > ?
       AND (r.name LIKE ? ESCAPE '=' OR b.name LIKE ? ESCAPE '=' OR EXISTS (
         SELECT 1 FROM food_branch_menu_items bmi JOIN food_menu_items i ON i.id=bmi.item_id
         JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
-        WHERE bmi.branch_id=b.id AND i.active AND NOT bmi.sold_out AND i.name LIKE ? ESCAPE '='
-      )) ORDER BY b.id LIMIT 21`, [after, match, match, match]);
-    const candidates = await Promise.all(branches.slice(0, 20).map(async branch => {
+        WHERE bmi.branch_id=b.id AND i.active AND NOT bmi.sold_out
+        AND (i.name LIKE ? ESCAPE '=' OR c.name LIKE ? ESCAPE '=')
+      )) AND (?='' OR EXISTS (
+        SELECT 1 FROM food_branch_menu_items bmi JOIN food_menu_items i ON i.id=bmi.item_id
+        JOIN food_menu_categories c ON c.id=i.category_id AND c.restaurant_id=b.restaurant_id
+        WHERE bmi.branch_id=b.id AND i.active AND NOT bmi.sold_out AND c.name=?
+      )) ${offersOnly ? 'HAVING offer IS NOT NULL' : ''} ORDER BY b.id LIMIT 21`,
+      [type, after, match, match, match, match, category, category]);
+    const candidates = await Promise.all(branches.slice(0, 20).map(async record => {
+      const branch = {
+        ...record,
+        categories: typeof record.categories === 'string' ? JSON.parse(record.categories) : record.categories ?? [],
+        offer: typeof record.offer === 'string' ? JSON.parse(record.offer) : record.offer ?? null,
+      };
       if (!(await open(db, branch.id, type))) return null;
       if (!point) return branch;
       const availableZones = await zones(db, branch.id, point);
