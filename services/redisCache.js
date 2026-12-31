@@ -72,7 +72,7 @@ function createRedisCache({ client = null, prefix = 'goride:', timeoutMs = 300 }
 }
 
 let client = null;
-if (process.env.REDIS_URL) {
+if (process.env.REDIS_URL && !require('../utils/localDebugRuntime').localDebug()) {
     client = createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true, commandsQueueMaxLength: 1000,
         socket: { connectTimeout: 1000, reconnectStrategy: retries => Math.min(5000, 250 * (retries + 1)) } });
     let reported = false;

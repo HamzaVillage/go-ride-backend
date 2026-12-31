@@ -50,4 +50,11 @@ function createOtpDelivery({ http = axios, env = process.env, generate = () => S
     };
 }
 
-module.exports = { createOtpDelivery, sendOtp: createOtpDelivery(), internationalPhone };
+const sendProviderOtp = createOtpDelivery();
+async function sendOtp(phone) {
+    const debug = require('../utils/localDebugRuntime').localDebug();
+    if (!debug) return sendProviderOtp(phone);
+    return debug.otp(phone);
+}
+
+module.exports = { createOtpDelivery, sendOtp, internationalPhone };

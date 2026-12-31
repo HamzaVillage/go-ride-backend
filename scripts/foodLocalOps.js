@@ -12,12 +12,23 @@ function requiredText(value, max) {
   return value.trim();
 }
 
-function createFoodLocalOps(pool, orderService) {
+function createFoodLocalOps(pool, orderService, { staff = false } = {}) {
   const router = Router();
-  router.use(auth, (req, res, next) => {
-    if (req.user.userId !== people.ops) return res.status(403).json({ success: false, message: 'Local Ops access is required.' });
-    next();
-  });
+  if (staff) {
+    const adminSession = require('../utils/adminSessionMiddleware');
+    const { createAccessMiddleware } = require('../services/employeeAccess');
+    router.use(adminSession, createAccessMiddleware(pool), (req, res, next) => {
+      if (!req.access.is_super_admin) return res.status(403).json({ success: false, message: 'Local super-admin access is required.' });
+      req.foodOpsActorId = req.user.employeeId;
+      next();
+    });
+  } else {
+    router.use(auth, (req, res, next) => {
+      if (req.user.userId !== people.ops) return res.status(403).json({ success: false, message: 'Local Ops access is required.' });
+      req.foodOpsActorId = req.user.userId;
+      next();
+    });
+  }
 
   router.get('/', async (req, res) => {
     try {
@@ -46,7 +57,7 @@ function createFoodLocalOps(pool, orderService) {
 
   router.post('/cases/:id/resolve', async (req, res) => {
     try {
-      const decision = await transaction(pool, db => resolveCase(db, orderService, id(req.params.id), req.user.userId, req.body ?? {}));
+      const decision = await transaction(pool, db => resolveCase(db, orderService, id(req.params.id), req.foodOpsActorId, req.body ?? {}));
       res.json({ success: true, data: decision });
     } catch (error) {
       if (!error.status) console.error('Local Food case resolution:', error.code || error.message);

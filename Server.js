@@ -9,18 +9,7 @@ const Connect_Db = require("./db/Connect_Db");
 const { startChatCleanup } = require("./services/rideChatService");
 const { startRideSearchWorker } = require("./services/rideSearch");
 const { initSocket } = require("./socket/socketManager");
-const userRoutes = require('./routers/users');
-const authRoutes = require('./routers/auth');
-const fareRoutes = require('./routers/fare');
-const rideRoutes = require('./routers/ride');
-const addressRoutes = require('./routers/address');
-const sysConfigRoutes = require('./routers/sysConfig');
-const supportRoutes = require('./routers/support');
-const notificationRoutes = require('./routers/notification');
-const paymentRoutes = require('./routers/payment');
-const walletRoutes = require('./routers/wallet');
-const { createAdminRouter } = require('./routers/admin');
-const { createCityToCityRouter } = require('./routers/cityToCity');
+const { mountCoreRoutes } = require('./routers/core');
 const { createWalletTables } = require('./create_wallet_tables');
 
 const app = express();
@@ -64,19 +53,7 @@ app.get("/.well-known/apple-app-site-association", (req, res) => {
     });
 });
 
-app.use("/auth", authRoutes);
-app.use("/user", userRoutes);
-app.use("/fare", fareRoutes);
-app.use("/ride", rideRoutes);
-app.use("/address", addressRoutes);
-app.use("/sysconfig", sysConfigRoutes);
-app.use("/support", supportRoutes);
-app.use("/notification", notificationRoutes);
-app.use("/payment", paymentRoutes);
-app.use("/wallet", walletRoutes);
-app.use("/admin", createAdminRouter(Connect_Db));
-app.use('/city-to-city', createCityToCityRouter(Connect_Db));
-
+mountCoreRoutes(app, Connect_Db);
 
 // Start server
 const PORT = process.env.PORT || 4000;

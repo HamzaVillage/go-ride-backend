@@ -4,6 +4,7 @@ const pool = require('../db/Connect_Db');
 let admin = null;
 
 function getFirebaseAdmin() {
+    if (require('../utils/localDebugRuntime').localDebug()) return null;
     if (admin) return admin;
     try {
         admin = require('firebase-admin');

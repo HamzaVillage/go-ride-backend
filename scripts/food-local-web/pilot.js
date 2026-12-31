@@ -1,3 +1,8 @@
+const apiRoot = new URL('../', import.meta.url);
+const queryParams = new URLSearchParams(window.location.search);
+const surface = queryParams.get('surface');
+const authMode = queryParams.get('auth');
+const opsPath = authMode === 'staff' ? '/admin/food-local' : '/local/ops';
 const screen = document.querySelector('#screen');
 const notice = document.querySelector('#notice');
 const formatMoney = minor => 'PKR ' + new Intl.NumberFormat('en-PK', { maximumFractionDigits: 2 }).format(minor / 100);
@@ -36,7 +41,7 @@ async function api(route, { body, as = role } = {}) {
   const headers = {};
   if (fixture.tokens[as]) headers.Authorization = 'Bearer ' + fixture.tokens[as];
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(route, {
+  const response = await fetch(new URL(route.slice(1), apiRoot), {
     method: body === undefined ? 'GET' : 'POST',
     headers, body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -562,7 +567,7 @@ async function ops() {
   const casesPanel = container('stack');
   let caseSignature;
   const load = async version => {
-    const { orders, branches, ledger, cases } = await api('/local/ops');
+    const { orders, branches, ledger, cases } = await api(opsPath);
     if (version !== roleVersion) return;
     const signature = JSON.stringify(cases);
     if (signature !== caseSignature && !casesPanel.contains(document.activeElement)) {
@@ -617,7 +622,7 @@ async function ops() {
         if (decision.value === 'cancel_order' && (!merchant.value || !platform.value || !merchant.checkValidity() || !platform.checkValidity())) {
           throw new Error('Enter both cost amounts, using zero where applicable.');
         }
-        await api('/local/ops/cases/' + issue.id + '/resolve', { body: {
+        await api(opsPath + '/cases/' + issue.id + '/resolve', { body: {
           action: decision.value, note: note.value,
           merchant_minor: Math.round(Number(merchant.value) * 100), platform_minor: Math.round(Number(platform.value) * 100),
           custody_confirmed: custody.checked,
@@ -652,7 +657,7 @@ async function ops() {
       const save = form.querySelector('button');
       save.disabled = true;
       try {
-        const created = await api('/local/ops/branches', { body: {
+        const created = await api(opsPath + '/branches', { body: {
           restaurant: restaurant.value, branch: branch.value, address: address.value, item: item.value,
           price_minor: Math.round(Number(price.value) * 100), delivery_metres: Math.round(Number(distance.value) * 1000),
           delivery: delivery.checked, pickup: pickup.checked, lat: 31.5145, lng: 74.3467,
@@ -683,12 +688,43 @@ async function selectRole(next) {
   document.querySelectorAll('nav button').forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.role === role)));
   await views[role]();
 }
+function embeddingToken() {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', receive);
+      reject(new Error('No debug session received. Sign in and reopen Food.'));
+    }, 10000);
+    function receive(event) {
+      if (authMode === 'staff' && (event.source !== window.parent || event.origin !== window.location.origin)) return;
+      if (event.data?.type !== 'goride-food-auth' || typeof event.data.token !== 'string') return;
+      clearTimeout(timer);
+      window.removeEventListener('message', receive);
+      resolve(event.data.token);
+    }
+    window.addEventListener('message', receive);
+    if (authMode === 'mobile') window.ReactNativeWebView?.postMessage('goride-food-auth-ready');
+    if (authMode === 'staff') window.parent.postMessage({ type: 'goride-food-auth-ready' }, window.location.origin);
+  });
+}
+
 try {
-  fixture = await fetch('/local/fixtures').then(response => response.json());
+  const embedded = (authMode === 'staff' && surface === 'ops') ||
+    (authMode === 'mobile' && ['bike', 'customer'].includes(surface));
+  if (embedded) {
+    const [token, locationData] = await Promise.all([
+      embeddingToken(),
+      fetch(new URL('local/fixture-locations', apiRoot)).then(response => response.json()),
+    ]);
+    fixture = { ...locationData, tokens: { [surface]: token } };
+  } else {
+    fixture = await fetch(new URL('local/fixtures', apiRoot)).then(response => response.json());
+  }
   document.querySelectorAll('nav button').forEach(tab => {
     tab.onclick = () => selectRole(tab.dataset.role).catch(error => showNotice(error.message));
   });
-  await selectRole('customer');
+  const initialRole = Object.hasOwn(views, surface) ? surface : 'customer';
+  if (surface === initialRole) document.querySelector('nav').hidden = true;
+  await selectRole(initialRole);
 } catch (error) {
   render(heading('GoRide Food', 1), paragraph('Could not load the local pilot.'));
   showNotice(error.message);

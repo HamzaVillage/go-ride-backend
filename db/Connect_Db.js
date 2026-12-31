@@ -1,12 +1,15 @@
 const mysql = require("mysql2/promise");
-require("dotenv").config({ path: require("path").join(__dirname, "..", ".env") });
+const local = require('../utils/localDebugRuntime').localDebug();
+if (!local) require("dotenv").config({ path: require("path").join(__dirname, "..", ".env") });
 
 const Connect_Db = mysql.createPool({
-    host: process.env.DB_HOST,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
-    port: process.env.DB_PORT,
+    ...(local ? { socketPath: local.socketPath, user: 'root', database: local.database } : {
+        host: process.env.DB_HOST,
+        user: process.env.DB_USER,
+        password: process.env.DB_PASSWORD,
+        database: process.env.DB_NAME,
+        port: process.env.DB_PORT,
+    }),
     waitForConnections: true,
     connectionLimit: 10,
     maxIdle: 10, // max idle connections, the default value is the same as `connectionLimit`
@@ -18,7 +21,7 @@ const Connect_Db = mysql.createPool({
 });
 
 // Test connection
-(async () => {
+if (!local) (async () => {
     try {
 
 

@@ -52,3 +52,24 @@ The routing adapter returns predefined results for the two test addresses. The l
 - Customers can request cancellation or report an issue from order details. Restaurant staff and assigned drivers can report issues from their order views. The Ops queue links each case to the original order. An unavailable item is reviewed as an exception and the original cart is preserved.
 - Ops cancellation of an accepted order requires a reason and explicit merchant and GoRide prepared-food cost amounts. Use zero where no cost applies. Cancellation after bike pickup also requires confirmation that the package is accounted for. The decision is an order-linked audit record without a transfer, refund or merchant payout. When money has been collected, use a payment case for reconciliation.
 - Backup contact escalation is visible as an Ops case. Local testing uses the foreground inbox and order timeline. Live backup SMS, push, refunds and payouts require provider and commercial setup.
+
+## Mobile and Admin local debug
+
+`npm run food:local` also starts the standard GoRide HTTP routes and Socket.IO on the same port. Both native debug sessions and admin development sessions use the same isolated MariaDB schema as the Food pilot. Local mobile and staff sessions are stored separately from release sessions.
+
+| Client | Local entry |
+| --- | --- |
+| Backend and Socket.IO | `http://127.0.0.1:4107`. The `/health/local` endpoint confirms the local database and core routes are available. |
+| Admin panel | Run `npm run dev` in `Goridepaksitan_adminpanel` and open [local admin](http://127.0.0.1:5174). Vite proxies all API routes to port 4107. Sign in and open **Food Delivery** for the authenticated local Ops workspace. |
+| React Native | Start Metro in `goRide` and launch a Debug build. The app uses the Metro loopback host or Android emulator alias. iOS Simulator can use localhost. For an Android device over USB, run `adb reverse tcp:8081 tcp:8081` and `adb reverse tcp:4107 tcp:4107`. Android emulators can also reach the backend at `10.0.2.2:4107`. |
+| Restaurant | Open [the local restaurant inbox](http://127.0.0.1:4107/food-pilot/?surface=merchant) on the development machine. |
+
+Use these synthetic accounts in the local environment:
+
+| Role | Sign-in |
+| --- | --- |
+| Customer | `03000000001`, OTP `246810`. Open **Food Delivery** from GoRide Home. |
+| Bike driver | `03000000002`, OTP `246810`. Open **Food Delivery** from the driver's **All Services** screen. |
+| Admin | `admin@goride.local`, password `GoRideLocal2026!`, security code `0000`. |
+
+The mobile debug Food screen embeds the existing pilot with the signed-in GoRide mobile session. The admin Food page uses the signed-in staff session. Local OTPs are accepted only for the two seeded mobile phones and send no SMS. Push delivery, external payment, email and database backup exports are disabled in local debug. Maps and platform SDKs can still use their own services. Release builds retain their configured production endpoints. Keep port 4107 when using the mobile app or admin Vite proxy.
