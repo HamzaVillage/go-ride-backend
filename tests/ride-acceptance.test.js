@@ -7,7 +7,7 @@ const vm = require('node:vm');
 // Controller-level concurrency tests with a transactional, row-locking DB double.
 // These never connect to a database, SMS service or notification provider.
 // Real InnoDB isolation/engine behavior must also be checked before deployment.
-function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presenceOverrides = {}, rideAgeSeconds = 0, categories = null, driverTypes = {} } = {}) {
+function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presenceOverrides = {}, rideAgeSeconds = 0, categories = null, driverTypes = {}, activeFoodDriver = null } = {}) {
     const rides = new Map([1, 2].map(id => [id, {
         Ride_ID_Pk: id, User_ID_Fk: 99, Driver_ID_Fk: null,
         ...(categories ? {Fare: 400, Customer_Payable: 400, Rider_Discount: 0, Search_Categories: JSON.stringify(categories), Search_Revision: 0, Search_Next_Prompt_Seconds: 300} : {}),
@@ -64,6 +64,10 @@ function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presen
                     {Vehicle_Type:'AC',Search_Family:'car',Is_Active:1,Base_Fare:200,Per_Km_Rate:50,Per_Minute_Rate:1,Fee_Percentage:10},
                 ]];
                 const id = Number(args[0]);
+                if (sql.includes('FROM food_driver_assignments')) {
+                    assert.ok(held.has(`driver:${id}`));
+                    return [id === activeFoodDriver ? [{ order_id: 9 }] : []];
+                }
                 if (sql.includes('FROM drivers')) {
                     if (sql.includes('FOR UPDATE')) {
                         assert.equal(active, true);
@@ -130,6 +134,7 @@ function fixture({ failUpdate = false, failCommit = false, wallet = 1000, presen
         crypto: require('node:crypto'),
         '../services/rideCategoryModel': require('../services/rideCategoryModel'),
         '../services/driverDispatch': require('../services/driverDispatch'),
+        '../utils/localDebugRuntime': { localDebug: () => activeFoodDriver !== null },
         '../db/Connect_Db': pool,
         '../socket/socketManager': { getIO: () => ({ in: () => ({ fetchSockets: async () => [...drivers.values()].map(d => ({ data: { driverPresence: { driverId: d.id, userId: d.User_ID_FK, vehicle_type: d.vehicle_type, lat: 24.86, lng: 67.0, updatedAt: Date.now(), ...presenceOverrides } } })) }), to: room => ({ emit(event, payload) {
             assert.equal(rides.get(Number(payload.ride_id)).Ride_Status,
@@ -170,6 +175,15 @@ test('one driver cannot accept two different rides concurrently', async () => {
     assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 409]);
     assert.equal(results.find(r => r.statusCode === 409).body.code, 'DRIVER_BUSY');
     assert.equal([...f.rides.values()].filter(r => r.Driver_ID_Fk === 10).length, 1);
+    f.assertClean();
+});
+
+test('a bike holding a local Food order cannot also accept a ride', async () => {
+    const f = fixture({ activeFoodDriver: 10, driverTypes: { 10: 'bike' } });
+    const result = await f.call('acceptRide', 10);
+    assert.equal(result.statusCode, 409);
+    assert.equal(result.body.code, 'DRIVER_BUSY');
+    assert.equal(f.rides.get(1).Ride_Status, 'Requested');
     f.assertClean();
 });
 
