@@ -32,6 +32,7 @@ async function defineLocalCore(app, server, foodPool, { socketPath, database }) 
         stopSearch();
         pool.end().catch(console.error);
     });
+    return io;
 }
 
 module.exports = { defineLocalCore };

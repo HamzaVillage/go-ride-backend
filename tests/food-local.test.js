@@ -6,8 +6,8 @@ const { createLocalFoodApp } = require('../scripts/serveFoodLocal');
 const { people } = require('../scripts/foodLocalFixtures');
 
 test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { skip: process.env.FOOD_LOCAL_TEST !== '1' }, async t => {
-  const { app, pool, tick } = await createLocalFoodApp();
-  const server = app.listen(0, '127.0.0.1');
+  const { server, pool, tick } = await createLocalFoodApp();
+  server.listen(0, '127.0.0.1');
   t.after(async () => {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -37,6 +37,10 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   }
 
   await api('merchant', '/merchant/branches/1/pause', { resume_missed_orders: true });
+  const approval = '/local/ops/bike-drivers/' + people.bike + '/approval';
+  await api('customer', approval, { approved: false }, 403);
+  await api('ops', '/local/ops/bike-drivers/' + people.car + '/approval', { approved: true }, 404);
+  assert.equal((await api('ops', approval, { approved: true })).approved, true);
   const query = new URLSearchParams({ fulfillment_type: 'delivery', q: 'Zinger', lat: locations.nearby.lat, lng: locations.nearby.lng });
   const [burgerBranch] = (await api('customer', '/restaurants?' + query)).branches;
   assert.equal(burgerBranch.id, 1);
@@ -86,14 +90,37 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   await api('bike', '/driver/offers/' + deliveryId + '/accept', {});
   const jobs = await api('bike', '/driver/jobs');
   assert.equal(jobs.current.id, deliveryId);
+  await api('ops', approval, { approved: false }, 409);
   assert.equal(jobs.current.delivery_address, locations.nearby.address);
+  assert.equal(jobs.current.driver_payout_minor, 10000);
+  assert.deepEqual(await api('car', '/driver/eligibility'), { eligible: false, online: false });
+  await api('bike', '/driver/orders/' + deliveryId + '/pickup', { code: jobs.current.pickup_code }, 409);
+  await api('bike', '/driver/orders/' + deliveryId + '/arrive', {});
+  await api('merchant', merchantPath + '/handoff', { code: '000000' }, 400);
+  await api('merchant', merchantPath + '/handoff', { code: jobs.current.pickup_code });
   await api('bike', '/driver/orders/' + deliveryId + '/pickup', { code: jobs.current.pickup_code });
+  await api('other', '/orders/' + deliveryId + '/tracking', undefined, 404);
+  const tracking = await api('customer', '/orders/' + deliveryId + '/tracking');
+  assert.equal(Number(tracking.driver_latitude), bikePoint.lat);
   const driverIssue = await api('bike', '/driver/orders/' + deliveryId + '/issue', { reason: 'wrong_pin', note: 'Address confirmed with customer.' });
   assert.equal(driverIssue.status, 'open');
   const inTransit = await api('customer', '/orders/' + deliveryId);
   assert.equal(inTransit.status, 'picked_up');
-  await api('bike', '/driver/orders/' + deliveryId + '/deliver', { code: inTransit.handoff_code, cash_received: true });
+  const receipt = { code: inTransit.handoff_code, cash_received: true };
+  await api('bike', '/driver/orders/' + deliveryId + '/deliver', receipt);
+  await api('bike', '/driver/orders/' + deliveryId + '/deliver', receipt);
   assert.equal((await api('customer', '/orders/' + deliveryId)).payment.state, 'collected');
+  const reconciliationPath = '/local/ops/orders/' + deliveryId + '/reconcile';
+  const count = { counted_minor: 95000, request_key: randomUUID() };
+  await api('customer', reconciliationPath, count, 403);
+  await api('ops', reconciliationPath, { counted_minor: 94000, request_key: randomUUID() }, 400);
+  assert.equal((await api('ops', reconciliationPath, count)).matched, true);
+  assert.equal((await api('ops', reconciliationPath, count)).matched, true);
+  const [[recorded]] = await pool.execute('SELECT COUNT(*) AS total FROM food_cash_reconciliations WHERE order_id=?', [deliveryId]);
+  assert.equal(recorded.total, 1);
+  assert.equal((await api('bike', '/driver/jobs')).history[0].id, deliveryId);
+  const [[commission]] = await pool.execute("SELECT amount_minor FROM food_ledger_entries WHERE order_id=? AND entry_type='driver_payout_due'", [deliveryId]);
+  assert.equal(commission.amount_minor, 10000);
   const menuHighlights = (await api('customer', '/branches/1/menu?fulfillment_type=pickup')).highlights;
   assert.ok(menuHighlights.popular.includes(1));
   assert.ok(menuHighlights.recent.includes(1));
@@ -135,6 +162,12 @@ test('local MariaDB food checkout, kitchen, bike delivery and self pickup', { sk
   const reported = await api('customer', customerIssuePath, cancelReport);
   const duplicate = await api('customer', customerIssuePath, cancelReport);
   assert.equal(reported.id, duplicate.id);
+
+  await tick();
+  assert.ok((await api('bike', '/driver/jobs')).offers.some(offer => offer.id === unassigned.id));
+  await api('bike', '/driver/offers/' + unassigned.id + '/decline', {});
+  assert.ok(!(await api('bike', '/driver/jobs')).offers.some(offer => offer.id === unassigned.id));
+  await api('bike', '/driver/offers/' + unassigned.id + '/accept', {}, 409);
 
   const setDispatchLate = () => pool.execute("UPDATE food_orders SET dispatch_deadline_at=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id=?", [unassigned.id]);
   await setDispatchLate();

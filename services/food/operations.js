@@ -1,3 +1,4 @@
+const { invalidateOrder } = require('./invalidation');
 const { fail, one, rows } = require('./catalogue');
 
 const reasons = {
@@ -22,12 +23,14 @@ async function report(db, order, reporterType, reporterId, body) {
   const result = await rows(db, `INSERT INTO food_order_cases
     (order_id,reason,reporter_type,reporter_id,note) VALUES (?,?,?,?,?)
     ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)`, [order.id, body.reason, reporterType, reporterId, note(body.note)]);
+  await invalidateOrder(db, order.id, 'case_changed');
   return one(db, 'SELECT id,reason,status,created_at FROM food_order_cases WHERE id=?', [result.insertId]);
 }
 
 async function flag(db, orderId, reason) {
   await rows(db, `INSERT INTO food_order_cases (order_id,reason,reporter_type)
     VALUES (?,?,'system') ON DUPLICATE KEY UPDATE id=id`, [orderId, reason]);
+  await invalidateOrder(db, orderId, 'case_changed');
 }
 
 async function closeSystemCase(db, orderId, reason) {
@@ -130,6 +133,7 @@ async function resolveCase(db, orderService, caseId, actorId, body) {
     resolved_at=UTC_TIMESTAMP(3) WHERE id=?`, [action, detail, actorId, caseId]);
   await rows(db, 'INSERT INTO food_order_events (order_id,actor_user_id,event_type,detail) VALUES (?,?,?,?)',
     [order.id, actorId, 'ops_' + action, detail]);
+  await invalidateOrder(db, order.id, 'case_changed');
   return { id: caseId, status: 'resolved' };
 }
 

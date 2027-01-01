@@ -40,7 +40,7 @@ async function open(db, branchId, type) {
 }
 
 async function zones(db, branchId, point) {
-  return rows(db, `SELECT z.id, z.max_delivery_metres, z.max_travel_seconds, z.base_fee_minor, z.fee_per_km_minor
+  return rows(db, `SELECT z.id, z.max_delivery_metres, z.max_travel_seconds, z.base_fee_minor, z.fee_per_km_minor, z.driver_payout_minor
     FROM food_branch_zones bz JOIN food_service_zones z ON z.id=bz.zone_id
     WHERE bz.branch_id=? AND z.active=TRUE AND ST_Intersects(z.boundary, POINT(?, ?)) ORDER BY z.id`,
   [branchId, point.lng, point.lat]);

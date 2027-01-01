@@ -348,3 +348,33 @@ UPDATE food_orders o
 JOIN food_order_events e ON e.order_id=o.id AND e.event_type='ready'
 SET o.dispatch_deadline_at=e.created_at+INTERVAL 120 SECOND
 WHERE o.status='ready' AND o.fulfillment_type='delivery' AND o.dispatch_deadline_at IS NULL;
+
+ALTER TABLE food_service_zones
+  ADD COLUMN IF NOT EXISTS driver_payout_minor INT UNSIGNED NOT NULL DEFAULT 10000;
+ALTER TABLE food_orders
+  ADD COLUMN IF NOT EXISTS driver_payout_minor INT UNSIGNED NOT NULL DEFAULT 0;
+ALTER TABLE food_driver_assignments
+  ADD COLUMN IF NOT EXISTS arrived_at DATETIME(3) NULL,
+  ADD COLUMN IF NOT EXISTS handoff_confirmed_at DATETIME(3) NULL;
+ALTER TABLE food_driver_offers
+  ADD COLUMN IF NOT EXISTS declined_at DATETIME(3) NULL;
+ALTER TABLE food_ledger_entries MODIFY COLUMN entry_type
+  ENUM('merchant_cash_collected','driver_cod_collected','customer_paid','item_gross','merchant_discount','platform_discount','delivery_fee','driver_payout_due') NOT NULL;
+
+CREATE TABLE IF NOT EXISTS food_cash_reconciliations (
+  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  order_id INT UNSIGNED NOT NULL,
+  request_key CHAR(36) NOT NULL,
+  expected_minor INT UNSIGNED NOT NULL,
+  counted_minor INT UNSIGNED NOT NULL,
+  note VARCHAR(500) NOT NULL DEFAULT '',
+  recorded_by INT NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE (order_id,request_key),
+  INDEX (order_id,id),
+  FOREIGN KEY (order_id) REFERENCES food_orders (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+ALTER TABLE food_driver_profiles
+  ADD COLUMN IF NOT EXISTS approval_changed_by INT NULL,
+  ADD COLUMN IF NOT EXISTS approval_changed_at DATETIME(3) NULL;

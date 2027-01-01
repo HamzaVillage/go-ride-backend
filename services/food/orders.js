@@ -1,4 +1,5 @@
 const { report, operationalCases, recordMissedOrder, closeSystemCase } = require('./operations');
+const { invalidateOrder } = require('./invalidation');
 const { randomUUID, randomInt, timingSafeEqual } = require('node:crypto');
 const { catalogue, fail, id, method, coordinates, zones, eligibleZone, deliveryFee, rows, one } = require('./catalogue');
 
@@ -86,8 +87,7 @@ async function transaction(pool, task) {
 
 async function orderEvent(db, orderId, type, actorId, detail = null) {
   await rows(db, 'INSERT INTO food_order_events (order_id,event_type,actor_user_id,detail) VALUES (?,?,?,?)', [orderId, type, actorId, detail]);
-  await rows(db, `INSERT INTO food_outbox_events (order_id,event_type,available_at)
-    VALUES (?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id=id`, [orderId, type]);
+  await invalidateOrder(db, orderId, type);
 }
 
 async function releaseOrder(db, orderId) {
@@ -106,6 +106,7 @@ async function completeOrder(db, order) {
     [cashEntry]: order.total_minor, customer_paid: order.total_minor,
     item_gross: order.subtotal_minor, delivery_fee: order.delivery_fee_minor,
   };
+  if (order.fulfillment_type === 'delivery') entries.driver_payout_due = order.driver_payout_minor;
   if (redemption) {
     entries[redemption.funding === 'merchant' ? 'merchant_discount' : 'platform_discount'] = redemption.discount_minor;
     await rows(db, "UPDATE food_promotion_redemptions SET state='consumed' WHERE order_id=?", [order.id]);
@@ -137,7 +138,7 @@ function orders(pool, routeFor) {
     const discount = offer?.discount_minor || 0;
     return {
       items, subtotal_minor: subtotal, discount_minor: discount, delivery_fee_minor: fee,
-      total_minor: subtotal - discount + fee, offer, zone_id: zone?.id ?? null,
+      total_minor: subtotal - discount + fee, driver_payout_minor: zone?.driver_payout_minor ?? 0, offer, zone_id: zone?.id ?? null,
       route: verifiedRoute ?? null, prep_minutes: branch.prep_minutes,
     };
   }
@@ -175,12 +176,12 @@ function orders(pool, routeFor) {
       if (JSON.stringify(updated) !== JSON.stringify(oldPricing)) throw fail(409, 'Your cart changed. Refresh the quote and confirm the new total.');
       const result = await rows(conn, `INSERT INTO food_orders
         (customer_id,branch_id,fulfillment_type,customer_notes,delivery_address,delivery_latitude,delivery_longitude,
-         zone_id,route_metres,route_seconds,response_by,handoff_code,subtotal_minor,discount_minor,delivery_fee_minor,total_minor,idempotency_key,quote_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(3)+INTERVAL 120 SECOND,?,?,?,?,?,?,?)`, [
+         zone_id,route_metres,route_seconds,response_by,handoff_code,subtotal_minor,discount_minor,delivery_fee_minor,total_minor,driver_payout_minor,idempotency_key,quote_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(3)+INTERVAL 120 SECOND,?,?,?,?,?,?,?,?)`, [
         customerId, input.branch_id, input.fulfillment_type, input.notes, input.delivery?.address ?? null,
         input.delivery?.lat ?? null, input.delivery?.lng ?? null, updated.zone_id, updated.route?.metres ?? null,
         updated.route?.seconds ?? null, code(), updated.subtotal_minor, updated.discount_minor,
-        updated.delivery_fee_minor, updated.total_minor, body.idempotency_key, body.quote_id,
+        updated.delivery_fee_minor, updated.total_minor, updated.driver_payout_minor, body.idempotency_key, body.quote_id,
       ]);
       const orderId = result.insertId;
       if (updated.offer) {
@@ -222,16 +223,16 @@ function orders(pool, routeFor) {
       operationalCases(pool, order.id),
     ]);
     const { handoff_code: handoffCode, customer_id: customerId, idempotency_key: requestKey,
-      quote_id: quoteId, delivery_address: address, delivery_latitude: lat, delivery_longitude: lng, ...summary } = order;
+      quote_id: quoteId, driver_payout_minor: payout, delivery_address: address, delivery_latitude: lat, delivery_longitude: lng, ...summary } = order;
     const shareCode = customer && (order.fulfillment_type === 'pickup' ? order.status === 'ready' : order.status === 'picked_up');
     const assignment = merchant && order.fulfillment_type === 'delivery'
-      ? await one(pool, 'SELECT pickup_code FROM food_driver_assignments WHERE order_id=?', [order.id]) : null;
+      ? await one(pool, 'SELECT arrived_at,handoff_confirmed_at FROM food_driver_assignments WHERE order_id=?', [order.id]) : null;
     return {
       ...summary, branch, payment, events, cases: cases.filter(issue => issue.reporter_type === 'system' ||
         issue.reporter_type === (customer ? 'customer' : 'merchant')), items: items.map(item => ({ ...item, options: options.filter(option => option.order_item_id === item.id) })),
       ...(shareCode ? { handoff_code: handoffCode } : {}),
       ...(customer ? { delivery_address: address, delivery_latitude: lat, delivery_longitude: lng } : {}),
-      ...(assignment ? { pickup_code: assignment.pickup_code } : {}),
+      ...(assignment ? { driver_arrived_at: assignment.arrived_at, handoff_confirmed_at: assignment.handoff_confirmed_at } : {}),
     };
   }
 
@@ -239,6 +240,18 @@ function orders(pool, routeFor) {
     const found = await one(pool, 'SELECT * FROM food_orders WHERE id=? AND customer_id=?', [orderId, customerId]);
     if (!found) throw fail(404, 'Order not found.');
     return orderDetail(found, { customer: true });
+  }
+
+  async function tracking(customerId, orderId) {
+    const order = await one(pool, `SELECT o.id,o.status,o.fulfillment_type,o.delivery_latitude,o.delivery_longitude,
+      b.latitude AS branch_latitude,b.longitude AS branch_longitude,
+      CASE WHEN o.status='picked_up' AND p.presence_at>UTC_TIMESTAMP(3)-INTERVAL 90 SECOND THEN p.latitude END AS driver_latitude,
+      CASE WHEN o.status='picked_up' AND p.presence_at>UTC_TIMESTAMP(3)-INTERVAL 90 SECOND THEN p.longitude END AS driver_longitude
+      FROM food_orders o JOIN food_branches b ON b.id=o.branch_id
+      LEFT JOIN food_driver_assignments a ON a.order_id=o.id LEFT JOIN food_driver_profiles p ON p.driver_id=a.driver_id
+      WHERE o.id=? AND o.customer_id=?`, [orderId, customerId]);
+    if (!order || order.fulfillment_type !== 'delivery') throw fail(404, 'Delivery not found.');
+    return order;
   }
 
   async function history(customerId, before) {
@@ -328,6 +341,15 @@ function orders(pool, routeFor) {
       }
       if (action === 'reject' && order.status === 'awaiting_restaurant' && !order.expired) return updateState(db, order, 'rejected', userId, text(body.reason, 500, true));
       if (action === 'ready' && order.status === 'preparing') return updateState(db, order, 'ready', userId);
+      if (action === 'handoff' && order.fulfillment_type === 'delivery' && order.status === 'ready') {
+        const assignment = await one(db, 'SELECT pickup_code,arrived_at,handoff_confirmed_at FROM food_driver_assignments WHERE order_id=? FOR UPDATE', [order.id]);
+        if (!assignment?.arrived_at || !validCode(body.code, assignment.pickup_code)) throw fail(400, 'Verify the arrived bike driver’s pickup code.');
+        if (!assignment.handoff_confirmed_at) {
+          await rows(db, 'UPDATE food_driver_assignments SET handoff_confirmed_at=UTC_TIMESTAMP(3) WHERE order_id=?', [order.id]);
+          await orderEvent(db, order.id, 'branch_handoff_confirmed', userId);
+        }
+        return { id: order.id, status: order.status, handoff_confirmed: true };
+      }
       if (action === 'collect' && order.fulfillment_type === 'pickup' && order.status === 'ready') {
         if (!validCode(body.code, order.handoff_code)) throw fail(400, 'Invalid collection code.');
         if (body.cash_received !== true) throw fail(400, 'Confirm payment at the counter.');
@@ -361,7 +383,7 @@ function orders(pool, routeFor) {
       });
     }
   }
-  return { quote, place, mine, history, inbox, merchant, menuAvailability, staffBranch, setBranchPause, customerIssue, cancel, expire, updateState, catalog };
+  return { quote, place, mine, tracking, history, inbox, merchant, menuAvailability, staffBranch, setBranchPause, customerIssue, cancel, expire, updateState, catalog };
 }
 
 module.exports = { orders, transaction, validCode, code, id };

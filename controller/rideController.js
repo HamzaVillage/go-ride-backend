@@ -315,6 +315,14 @@ const rideController = {
                 return res.status(403).json({ success: false, message: "Your driver account is not active." });
             }
             const driver_id = driver.id;
+            if (require('../utils/localDebugRuntime').localDebug()) {
+                const [foodJobs] = await conn.query(`SELECT a.order_id FROM food_driver_assignments a
+                    JOIN food_orders o ON o.id=a.order_id WHERE a.driver_id=?
+                    AND o.status IN ('preparing','ready','picked_up') LIMIT 1 FOR UPDATE`, [driver_id]);
+                if (foodJobs.length) return res.status(409).json({
+                    success: false, code: 'DRIVER_BUSY', message: 'Finish your active food delivery first.',
+                });
+            }
 
             // Check dynamic minimum wallet balance limit from vehicle_fare_rate
             const wallet_balance = await getDriverWalletBalance(conn, driver_id, driver.User_ID_FK);

@@ -37,7 +37,8 @@ let orderId;
 let quote;
 let requestKey;
 let roleVersion = 0;
-let pollId;
+let stopLiveRefresh;
+let socketClient;
 let audioContext;
 let seenPending = new Set();
 let fixture;
@@ -100,24 +101,61 @@ function render(...nodes) {
   screen.replaceChildren(...nodes);
 }
 function clearPoll() {
-  clearInterval(pollId);
-  pollId = undefined;
+  stopLiveRefresh?.();
+  stopLiveRefresh = undefined;
 }
+
+function loadSocketClient() {
+  if (window.io) return Promise.resolve(window.io);
+  socketClient ||= new Promise((resolve, reject) => {
+    const script = element('script', null, { src: new URL('socket.io/socket.io.js', apiRoot).href });
+    script.onload = () => window.io ? resolve(window.io) : reject(new Error('Socket client unavailable'));
+    script.onerror = () => reject(new Error('Socket client unavailable'));
+    document.head.append(script);
+  }).catch(error => {
+    socketClient = null;
+    throw error;
+  });
+  return socketClient;
+}
+
 function poll(task) {
   clearPoll();
   const version = roleVersion;
+  const surface = role;
+  let socket;
+  let stopped = false;
+  let pending = false;
   let working = false;
-  pollId = setInterval(async () => {
-    if (working || version !== roleVersion) return;
+  const refresh = async () => {
+    if (stopped || version !== roleVersion) return;
+    if (working) { pending = true; return; }
     working = true;
     try {
       await task(version);
     } catch (error) {
-      if (version === roleVersion) showNotice(error.message);
+      if (!stopped && version === roleVersion) showNotice(error.message);
     } finally {
       working = false;
+      if (pending) { pending = false; void refresh(); }
     }
-  }, 2500);
+  };
+  const timer = setInterval(refresh, surface === 'bike' ? 5000 : 8000);
+  loadSocketClient().then(connect => {
+    if (stopped) return;
+    socket = connect(new URL('/food-live', apiRoot).href, {
+      path: new URL('socket.io', apiRoot).pathname,
+      auth: { surface, token: fixture.tokens[surface] },
+      transports: ['websocket', 'polling'],
+    });
+    socket.on('food:ready', refresh);
+    socket.on('food:changed', refresh);
+  }).catch(() => {});
+  stopLiveRefresh = () => {
+    stopped = true;
+    clearInterval(timer);
+    socket?.disconnect();
+  };
 }
 
 function inputLabel(title, node) {
@@ -842,6 +880,10 @@ async function orderView() {
       const pickupUntil = new Date(new Date(order.ready_at).getTime() + 30 * 60 * 1000);
       details.push(paragraph('Pickup window ends at ' + pickupUntil.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
     }
+    if (authMode === 'mobile' && order.status === 'picked_up' && order.fulfillment_type === 'delivery') {
+      details.push(button('Live delivery map', () => window.ReactNativeWebView?.postMessage(
+        JSON.stringify({ type: 'food-open-tracking', orderId: order.id })), { primary: true }));
+    }
     if (order.handoff_code) {
       details.push(paragraph(order.fulfillment_type === 'pickup' ? 'Show this code at the counter.' : 'Give this code to the driver at delivery.'));
       details.push(paragraph(order.handoff_code, 'code'));
@@ -861,15 +903,25 @@ async function orderView() {
       await api('/food/orders/' + order.id + '/issues', { body });
       await orderView();
     }));
-    const labels = { placed: 'Order placed', driver_assigned: 'Bike rider assigned' };
+    const labels = { placed: 'Order placed', driver_assigned: 'Bike rider assigned',
+      driver_arrived: 'Bike rider arrived at restaurant', branch_handoff_confirmed: 'Restaurant verified handoff' };
     const events = element('ol', null, { class: 'market-order-timeline' },
       order.events.map(event => element('li', null, {}, [
         element('strong', labels[event.event_type] || stateNames[event.event_type] || event.event_type.replaceAll('_', ' ')),
         element('time', new Date(event.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), { datetime: event.created_at }),
       ])));
+    const receipt = ['delivered', 'collected'].includes(order.status) ? card(
+      heading('Receipt'),
+      ...order.items.map(item => container('market-summary-row',
+        paragraph(item.quantity + ' × ' + item.name), paragraph(formatMoney(item.quantity * item.unit_price_minor)))),
+      ...(order.discount_minor ? [container('market-summary-row', paragraph('Discount'), paragraph('−' + formatMoney(order.discount_minor)))] : []),
+      container('market-summary-row', paragraph('Delivery fee'), paragraph(formatMoney(order.delivery_fee_minor))),
+      container('market-summary-row market-summary-total total', paragraph('Cash paid'), paragraph(formatMoney(order.total_minor))),
+      paragraph(order.fulfillment_type === 'delivery' ? 'Cash on Delivery' : 'Pay at Pickup', 'muted'),
+    ) : document.createDocumentFragment();
     render(container('market-checkout',
       button('Back to search', discovery, { className: 'market-back' }), heading('Order #' + order.id, 1),
-      container('card market-order-status', ...details), card(heading('Order updates'), events)));
+      container('card market-order-status', ...details), receipt, card(heading('Order updates'), events)));
   };
   await load(roleVersion);
   if (!finished) poll(load);
@@ -942,7 +994,15 @@ async function merchant(branchId) {
           element('label', null, { class: 'check' }, [cash, element('span', 'Cash received')]),
           button('Confirm collection', () => action('collect', { code: code.value, cash_received: cash.checked }), { primary: true })));
       }
-      if (order.pickup_code) controls.push(paragraph('Verify bike pickup code ' + order.pickup_code + ' at handoff.'));
+      if (order.status === 'ready' && order.fulfillment_type === 'delivery' && order.driver_arrived_at) {
+        if (order.handoff_confirmed_at) {
+          controls.push(pill('Handoff verified'));
+        } else {
+          const pickupCode = element('input', null, { inputmode: 'numeric', maxlength: 6 });
+          controls.push(container('inline', inputLabel('Bike driver pickup code', pickupCode),
+            button('Confirm bike handoff', () => action('handoff', { code: pickupCode.value }), { primary: true })));
+        }
+      }
       controls.push(...caseStatuses(order.cases), issueForm([
         ...(['preparing', 'ready'].includes(order.status) ? ['item_unavailable'] : []), ...sharedIssues,
       ], body => action('issue', body)));
@@ -1007,13 +1067,25 @@ async function driver() {
     }
     const jobs = await api('/food/driver/jobs');
     if (version !== roleVersion) return;
+    online = jobs.online;
+    availability.textContent = online ? 'Go offline' : 'Go online';
+    availability.disabled = Boolean(jobs.current);
     const signature = JSON.stringify([jobs, online]);
     if (previous === signature) return;
     previous = signature;
     if (jobs.current) {
       const job = jobs.current;
       const controls = [];
-      if (job.status === 'ready') {
+      if (job.status !== 'picked_up' && !job.arrived_at) {
+        controls.push(button('Arrived at restaurant', async () => {
+          await api('/food/driver/orders/' + job.id + '/arrive', { body: {} });
+          await load(version);
+        }, { primary: true }));
+      }
+      if (job.status === 'ready' && job.arrived_at && !job.handoff_confirmed_at) {
+        controls.push(paragraph('Show the pickup code to the restaurant. Wait for staff to confirm handoff.'));
+      }
+      if (job.status === 'ready' && job.handoff_confirmed_at) {
         controls.push(button('Confirm branch pickup', async () => {
           await api('/food/driver/orders/' + job.id + '/pickup', { body: { code: job.pickup_code } });
           await load(version);
@@ -1036,18 +1108,26 @@ async function driver() {
       }));
       list.replaceChildren(card(
         heading('Order #' + job.id), paragraph(stateNames[job.status]), paragraph('Pickup · ' + job.branch_address),
-        paragraph('Delivery · ' + job.delivery_address), paragraph('COD · ' + formatMoney(job.total_minor)),
+        paragraph('Delivery · ' + job.delivery_address), paragraph('COD · ' + formatMoney(job.total_minor)), paragraph('Delivery pay · ' + formatMoney(job.driver_payout_minor)),
         ...(job.status !== 'picked_up' ? [paragraph('Branch pickup code ' + job.pickup_code)] : []), ...controls,
       ));
     } else {
       list.replaceChildren(...(jobs.offers.length ? jobs.offers.map(offer => card(
         heading('Order #' + offer.id, 3), paragraph(offer.branch_name + ' → ' + offer.delivery_zone),
-        paragraph('COD · ' + formatMoney(offer.total_minor)), button('Accept delivery', async () => {
+        paragraph('COD · ' + formatMoney(offer.total_minor)),
+        paragraph('Delivery pay · ' + formatMoney(offer.driver_payout_minor)), button('Accept delivery', async () => {
           await api('/food/driver/offers/' + offer.id + '/accept', { body: {} });
           await load(version);
         }, { primary: true }),
+        button('Decline', async () => {
+          await api('/food/driver/offers/' + offer.id + '/decline', { body: {} });
+          await load(version);
+        }),
       )) : [paragraph(online ? 'Waiting for bike delivery offers.' : 'Go online to receive local test offers.')]));
     }
+    list.append(card(heading('Completed deliveries'), paragraph(String(jobs.completed_count) + ' completed'),
+      paragraph('Delivery pay earned · ' + formatMoney(jobs.payout_minor)),
+      ...jobs.history.map(job => paragraph('Order #' + job.id + ' · ' + job.branch_name + ' · ' + formatMoney(job.driver_payout_minor)))));
   };
   render(heading('Bike delivery', 1), container('toolbar row', availability), list);
   await load(roleVersion);
@@ -1059,8 +1139,9 @@ async function ops() {
   const setup = container('stack');
   const casesPanel = container('stack');
   let caseSignature;
+  let orderSignature;
   const load = async version => {
-    const { orders, branches, ledger, cases } = await api(opsPath);
+    const { orders, branches, ledger, cases, bikes = [] } = await api(opsPath);
     if (version !== roleVersion) return;
     const signature = JSON.stringify(cases);
     if (signature !== caseSignature && !casesPanel.contains(document.activeElement)) {
@@ -1068,23 +1149,56 @@ async function ops() {
       casesPanel.replaceChildren(heading('Order exceptions'),
         ...(cases.length ? cases.map(renderCase) : [paragraph('No order exceptions.')]));
     }
+    const nextOrders = JSON.stringify([orders, branches, ledger, bikes]);
+    if (nextOrders === orderSignature || list.contains(document.activeElement)) return;
+    orderSignature = nextOrders;
     list.replaceChildren(
       card(heading('Branches'), ...branches.map(branch => paragraph(
         branch.restaurant + ' · ' + branch.name + ' · ' +
         [branch.delivery_enabled ? 'Delivery ' + branch.max_delivery_metres / 1000 + ' km' : null, branch.pickup_enabled ? 'Self Pickup' : null,
           branch.missed_order_pause ? 'Paused after missed orders' : null].filter(Boolean).join(' / '),
       ))),
+      card(heading('Bike approvals'), ...(bikes.length ? bikes.map(bike => container('inline',
+        paragraph((bike.full_name || 'Driver #' + bike.id) + ' · ' + (bike.approved ? 'Food approved' : 'Food unavailable')),
+        button(bike.approved ? 'Remove approval' : 'Approve for Food', async () => {
+          await api(opsPath + '/bike-drivers/' + bike.id + '/approval', { body: { approved: !bike.approved } });
+          if (list.contains(document.activeElement)) document.activeElement.blur();
+          await load(roleVersion);
+        }))) : [paragraph('No active bike drivers.')])),
       card(heading('Collected cash'),
         paragraph('Driver COD · ' + formatMoney(ledger.driver_cod_collected || 0)),
-        paragraph('Counter payments · ' + formatMoney(ledger.merchant_cash_collected || 0))),
+        paragraph('Counter payments · ' + formatMoney(ledger.merchant_cash_collected || 0)),
+        paragraph('Bike payout due · ' + formatMoney(ledger.driver_payout_due || 0))),
       ...orders.map(order => card(
         heading('Order #' + order.id + ' · ' + order.branch, 3),
         paragraph(modeName(order.fulfillment_type) + ' · ' + stateNames[order.status]),
         ...(order.needs_response ? [pill('Restaurant response overdue')] : []),
-        paragraph(formatMoney(order.total_minor) + ' · Payment ' + order.payment_state),
+        paragraph(formatMoney(order.total_minor) + ' · ' + (order.payment_method === 'cod' ? 'Driver COD' : 'Counter cash') + ' · ' + order.payment_state),
+        ...(order.status === 'delivered' ? [paragraph('Bike payout due · ' + formatMoney(order.driver_payout_minor))] : []),
+        ...(order.payment_state === 'collected' ? [reconcileForm(order)] : []),
       )),
     );
   };
+  function reconcileForm(order) {
+    const status = order.counted_minor == null ? 'Cash count pending' : order.counted_minor === order.expected_minor
+      ? 'Cash reconciled' : 'Cash difference · ' + formatMoney(order.counted_minor - order.expected_minor);
+    const amount = element('input', null, { type: 'number', min: 0, max: 100000, step: '.01', value: (order.counted_minor ?? order.total_minor) / 100 });
+    const note = element('textarea', null, { maxlength: 500, rows: 2 });
+    const requestKey = crypto.randomUUID();
+    return element('details', null, {}, [
+      element('summary', status),
+      container('form', inputLabel('Cash counted (PKR)', amount), inputLabel('Reconciliation note', note),
+        button('Record cash count', async () => {
+          if (!amount.value || !amount.checkValidity()) throw new Error('Enter the counted cash amount.');
+          await api(opsPath + '/orders/' + order.id + '/reconcile', {
+            body: { counted_minor: Math.round(Number(amount.value) * 100), request_key: requestKey, note: note.value },
+          });
+          if (list.contains(document.activeElement)) document.activeElement.blur();
+          await load(roleVersion);
+        }, { primary: true })),
+    ]);
+  }
+
   function renderCase(issue) {
     const summary = [
       heading('Order #' + issue.order_id + ' · ' + issueLabels[issue.reason], 3),

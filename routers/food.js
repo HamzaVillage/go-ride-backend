@@ -11,7 +11,8 @@ function createFoodRouter(pool, { routeFor }) {
   const orderService = orders(pool, routeFor);
   const dispatch = foodDispatch(pool, orderService);
   const handoffLimiter = rateLimit({
-    windowMs: 60 * 1000, limit: 10, keyGenerator: req => 'food-user-' + req.foodUserId,
+    windowMs: 60 * 1000, limit: 10,
+    skip: req => !['handoff', 'collect', 'pickup', 'deliver'].includes(req.params.action), keyGenerator: req => 'food-user-' + req.foodUserId,
     handler: (req, res) => res.status(429).json({ success: false, message: 'Too many handoff attempts. Try again shortly.' }),
   });
   const respond = task => async (req, res) => {
@@ -47,6 +48,7 @@ function createFoodRouter(pool, { routeFor }) {
   router.post('/quotes', respond((req, userId) => orderService.quote(userId, req.body ?? {})));
   router.post('/orders', respond((req, userId) => orderService.place(userId, req.body ?? {})));
   router.get('/orders', respond((req, userId) => orderService.history(userId, req.query.before)));
+  router.get('/orders/:id/tracking', respond((req, userId) => orderService.tracking(userId, id(req.params.id))));
   router.get('/orders/:id', respond((req, userId) => orderService.mine(userId, id(req.params.id))));
   router.post('/orders/:id/cancel', respond((req, userId) => orderService.cancel(userId, id(req.params.id))));
   router.post('/orders/:id/issues', respond((req, userId) => orderService.customerIssue(userId, id(req.params.id), req.body ?? {})));
@@ -66,9 +68,11 @@ function createFoodRouter(pool, { routeFor }) {
   router.get('/merchant/branches/:branch/inbox', respond((req, userId) => orderService.inbox(userId, id(req.params.branch))));
   router.post('/merchant/branches/:branch/orders/:id/:action', handoffLimiter, respond((req, userId) =>
     orderService.merchant(userId, id(req.params.branch), id(req.params.id), req.params.action, req.body ?? {})));
+  router.get('/driver/eligibility', respond((req, userId) => dispatch.eligibility(userId)));
   router.post('/driver/presence', respond((req, userId) => dispatch.presence(userId, req.body ?? {})));
   router.get('/driver/jobs', respond((req, userId) => dispatch.list(userId)));
   router.post('/driver/offers/:id/accept', respond((req, userId) => dispatch.accept(userId, id(req.params.id))));
+  router.post('/driver/offers/:id/decline', respond((req, userId) => dispatch.decline(userId, id(req.params.id))));
   router.post('/driver/orders/:id/:action', handoffLimiter, respond((req, userId) =>
     dispatch.progress(userId, id(req.params.id), req.params.action, req.body ?? {})));
 

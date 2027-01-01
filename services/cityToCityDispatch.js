@@ -83,7 +83,15 @@ function createCityToCityDispatch(pool,geo){
    await busy(c,userId,d.id);
    const [rows]=await c.query("SELECT r.id,r.service_type,r.pickup_address,r.dropoff_address,r.pickup_lat,r.pickup_lng,r.dropoff_lat,r.dropoff_lng,r.passenger_count,r.customer_offer_amount AS fare,r.currency,DATE_FORMAT(r.requested_departure_at,'%Y-%m-%dT%H:%i:%s.000Z') AS requested_departure_at,DATE_FORMAT(r.expires_at,'%Y-%m-%dT%H:%i:%s.000Z') AS expires_at,p.weight_kg,p.description AS parcel_description,u.User_Name AS rider_name,o.City_Name AS origin_city,t.City_Name AS destination_city FROM city_to_city_requests r JOIN users u ON u.User_ID_Pk=r.customer_user_id JOIN city o ON o.ID_PK=r.origin_city_id JOIN city t ON t.ID_PK=r.destination_city_id LEFT JOIN city_to_city_parcel_details p ON p.request_id=r.id JOIN city_to_city_driver_services ds ON ds.city_to_city_driver_id=? AND ds.service_id=r.service_id AND ds.is_enabled=1 AND ds.approval_status='approved' JOIN city_to_city_services s ON s.id=r.service_id AND s.is_active=1 WHERE s.minimum_required_balance<=? AND r.origin_city_id=? AND r.customer_user_id<>? AND r.status='open' AND r.expires_at>UTC_TIMESTAMP() AND EXISTS (SELECT 1 FROM city_to_city_vehicles v WHERE v.city_to_city_driver_id=? AND v.is_active=1 AND v.approval_status='approved' AND ((r.service_type='parcel' AND v.max_parcel_weight_kg>=p.weight_kg) OR (r.service_type<>'parcel' AND v.passenger_capacity>=r.passenger_count))) ORDER BY r.created_at LIMIT 50",[d.id,eligibility.wallet_balance,d.current_city_id,userId,d.id]);return {requests:rows,online:true,city_id:d.current_city_id};});},
   async accept(userId,requestId){return transaction(async c=>{
-   await enabled(c);const d=await driver(c,userId);await busy(c,userId,d.id);
+   await enabled(c);const d=await driver(c,userId);
+   if(require('../utils/localDebugRuntime').localDebug()){
+    await c.query('SELECT id FROM drivers WHERE User_ID_FK=? FOR UPDATE',[userId]);
+    const [food]=await c.query(`SELECT a.order_id FROM food_driver_assignments a JOIN food_orders o ON o.id=a.order_id
+      JOIN drivers normal ON normal.id=a.driver_id WHERE normal.User_ID_FK=?
+      AND o.status IN ('preparing','ready','picked_up') LIMIT 1 FOR UPDATE`, [userId]);
+    if(food.length)throw fail(409,'Finish your active food delivery first.');
+   }
+   await busy(c,userId,d.id);
    if(!Number(d.is_online)||Number(d.presence_is_fresh)!==1)throw fail(409,'Refresh your current city before accepting.');
    const [rows]=await c.query("SELECT r.*,p.weight_kg,(r.expires_at>UTC_TIMESTAMP()) AS request_is_fresh,DATE_FORMAT(r.requested_departure_at,'%Y-%m-%dT%H:%i:%s.000Z') AS requested_departure_at FROM city_to_city_requests r LEFT JOIN city_to_city_parcel_details p ON p.request_id=r.id WHERE r.id=? FOR UPDATE",[id(requestId)]);const r=rows[0];
    if(!r||r.status!=='open'||Number(r.request_is_fresh)!==1)throw fail(409,'This request is no longer available.');

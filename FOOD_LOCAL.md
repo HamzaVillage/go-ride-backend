@@ -29,9 +29,9 @@ Open the customer, restaurant and bike views in separate tabs to see updates at 
 
 1. In **Customer**, search for Zinger or Burger House. Select Large and Extra cheese, request a quote and place the COD order. The seeded 3.6 km address is eligible for Burger House's 4 km road limit. The 4.3 km address is outside that limit.
 2. In **Restaurant**, enable order sound, accept the order with five minutes prep, and mark it Ready. The tablet inbox refreshes while open. The restaurant can mark items sold out from Menu availability.
-3. In **Bike driver**, go online, accept the offer, verify the branch pickup code and confirm pickup. Read the delivery PIN from the Customer order, record cash received and complete delivery.
+3. In **Bike driver**, go online, accept the offer and tap **Arrived at restaurant**. Give the pickup code displayed in the driver view to Restaurant staff. Restaurant enters it and confirms handoff. The driver confirms pickup, collects COD, and uses the customer PIN to complete delivery.
 4. Repeat with **Self Pickup**. Once Ready, the customer sees a collection code. Restaurant staff verifies it, records counter payment and completes collection.
-5. In **Ops**, check order status and cash figures. Register a test branch to try a different coverage limit or fulfillment mode. The branch uses the Gulberg fixture pin and starts with one test menu item. Choose the branch from the restaurant inbox selector.
+5. In **Ops**, check order status and cash figures. Open a completed order’s cash count, record the counted amount and add a note for any difference. Register a test branch to try a different coverage limit or fulfillment mode. The branch uses the Gulberg fixture pin and starts with one test menu item. Choose the branch from the restaurant inbox selector.
 
 Run the HTTP integration test against the isolated database:
 
@@ -43,7 +43,7 @@ Run the integration test before placing interactive orders or while all other pi
 
 ## Pilot boundaries
 
-The routing adapter returns predefined results for the two test addresses. The local web app uses synthetic role sessions, foreground inbox polling, and an in-browser sound. The native app entry point, live route provider, background push, backup-contact escalation, city-to-city assignment coordination, prepaid payments, refunds, approved payouts and production feature activation are later integration steps. Local ledger records support testing COD and counter capture, item totals and discounts. The Ops cash view displays accumulated pilot collections.
+The routing adapter returns predefined results for the two test addresses. The local pilot uses synthetic role sessions, authenticated foreground sockets with a polling fallback, and an in-browser restaurant sound. Live route quotes, background push, external backup contact notifications, prepaid payments, refunds, actual payout transfers and production activation require further integration. The local ledger supports COD, counter cash, item totals, discounts and recorded driver earnings. Ops can approve active bike drivers and reconcile local collections.
 
 ## Order exceptions and cost decisions
 
@@ -69,7 +69,16 @@ Use these synthetic accounts in the local environment:
 | Role | Sign-in |
 | --- | --- |
 | Customer | `03000000001`, OTP `246810`. Open **Food Delivery** from GoRide Home. |
-| Bike driver | `03000000002`, OTP `246810`. Open **Food Delivery** from the driver's **All Services** screen. |
+| Bike driver | `03000000002`, OTP `246810`. Open **Food Orders** from the driver's bottom navigation. Only active GoRide bike drivers approved for Food receive the tab. |
 | Admin | `admin@goride.local`, password `GoRideLocal2026!`, security code `0000`. |
 
 The mobile debug Food screen embeds the existing pilot with the signed-in GoRide mobile session. The admin Food page uses the signed-in staff session. Local OTPs are accepted only for the two seeded mobile phones and send no SMS. Push delivery, external payment, email and database backup exports are disabled in local debug. Maps and platform SDKs can still use their own services. Release builds retain their configured production endpoints. Keep port 4107 when using the mobile app or admin Vite proxy.
+
+
+## Realtime verification
+
+The local backend publishes authorized Food socket notifications to customer, restaurant, bike and Ops rooms. The clients refetch scoped records from the API after a notification or reconnect and poll periodically to recover missed updates. Customer order details link to the Android/iOS delivery map once the package is picked up. The map shows the assigned bike's most recent foreground GPS while it is fresh. The local quote still uses the configured test route.
+
+Bike Offers lists live offers with countdown, pay and COD amounts. Accepting claims one assignment atomically. Declining removes the offer from that driver's inbox. The Active panel guides arrival, branch verification, pickup and customer PIN delivery. Completed shows recorded local delivery earnings. The zone payout estimate is frozen at checkout and earned on delivery. Ops cash counts are logged per order and distinguish driver COD from restaurant counter cash.
+
+For the Android emulator delivery fixture, position the emulator near Gulberg with `adb emu geo fix 74.347 31.515`. Allow precise location in GoRide. The driver tab uses the device position and keeps it current while the app is in the foreground. The local integration tests also cover wrong codes, wrong actors, repeat requests, dispatch failure and merchant no-response handling.

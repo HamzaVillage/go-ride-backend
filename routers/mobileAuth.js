@@ -69,6 +69,12 @@ module.exports = function createMobileAuthRouter(pool) {
     auth,
     handle(async (req) => {
       const identity = await resolveCityToCityIdentity(pool, req.user);
+      if (require('../utils/localDebugRuntime').localDebug()) {
+        const [food] = await pool.execute(`SELECT a.order_id FROM food_driver_assignments a
+          JOIN food_orders o ON o.id=a.order_id JOIN drivers d ON d.id=a.driver_id
+          WHERE d.User_ID_FK=? AND o.status IN ('preparing','ready','picked_up') LIMIT 1`, [identity.userId]);
+        if (food.length) throw fail(409, 'Finish your active food delivery before switching modes.');
+      }
       const result = await createCityToCityDrivers(pool).switchMode(
         identity.userId,
         req.body?.mode
